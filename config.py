@@ -10,8 +10,9 @@ DB_FILE = BASE_DIR / "data" / "tapgg.sqlite3"
 # --- Triggers (whole message, case-insensitive) -----------------------------
 TRIGGER_PULL = "tapgg"
 TRIGGER_COLLECTION = ("tapcollection", "tapcol")  # optionally followed by an @mention
-TRIGGER_TENPULL = "taptenpull"
+TRIGGER_TENPULL = ("taptenpull", "tapten")
 TRIGGER_TRADE = "taptrade"  # taptrade <card ID> @user
+TRIGGER_REMINDER = "tapreminder"  # tapreminder [on|off]
 TRIGGER_RATES = "taprates"
 TRIGGER_HELP = "taphelp"
 
@@ -36,7 +37,7 @@ SWEEP_INTERVAL_SECONDS = 10
 # --- Cooldown ----------------------------------------------------------------
 COOLDOWN_SECONDS = 5 * 60
 # The "you're on cooldown" reply deletes itself after this many seconds (None = keep it).
-COOLDOWN_MSG_DELETE_AFTER = 15
+COOLDOWN_MSG_DELETE_AFTER = None
 # User IDs that ignore the cooldown, from the .env file.
 COOLDOWN_BYPASS_IDS = {
     int(x) for x in os.getenv("COOLDOWN_BYPASS_IDS", "").split(",") if x.strip()
@@ -47,7 +48,7 @@ COOLDOWN_BYPASS_IDS = {
 RARITIES = [
     {"key": "R",   "weight": 78.5, "color": 0x9AA5B1, "stars": "★",       "emoji": "⚪"},
     {"key": "SR",  "weight": 18.0, "color": 0xF2B93B, "stars": "★★",      "emoji": "🟡"},
-    {"key": "SSR", "weight": 3.0,  "color": 0xC76BFF, "stars": "★★★",     "emoji": "🌈"},
+    {"key": "SSR", "weight": 3.0,  "color": 0xC76BFF, "stars": "★★★",     "emoji": "🟣"},
     {"key": "UR",  "weight": 0.5,  "color": 0xFF3B5C, "stars": "★★★★",    "emoji": "👑"},
 ]
 

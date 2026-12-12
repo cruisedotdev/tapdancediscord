@@ -104,6 +104,26 @@ async def handle_tenpull(message: discord.Message):
         allowed_mentions=discord.AllowedMentions.none(),
     )
     store.set_batch_message(batch_id, sent.channel.id, sent.id)
+    store.set_remind_channel(user.id, sent.channel.id)  # reminders ping where you last 10-pulled
+
+
+async def handle_reminder(message: discord.Message, words: list[str]):
+    user = message.author
+    arg = words[1].lower() if len(words) > 1 else None
+    if arg not in (None, "on", "off"):
+        await message.reply(embed=ui.notice(f"Usage: `{config.TRIGGER_REMINDER} on` or `{config.TRIGGER_REMINDER} off`"))
+        return
+    on = (not store.reminder_on(user.id)) if arg is None else arg == "on"  # no argument = toggle
+    ready = store.set_reminder(user.id, on, message.channel.id, time.time(), config.TENPULL_COOLDOWN_SECONDS)
+    if not on:
+        text = "🔕 10-pull reminders are **off**."
+    elif ready:
+        text = (f"🔔 10-pull reminders are **on**. Your 10-pull is ready right now, so type `{config.TRIGGER_TENPULL}`! "
+                f"After that, I'll ping you here when the next one is ready.")
+    else:
+        next_at = int(store.next_tenpull_at(user.id, config.TENPULL_COOLDOWN_SECONDS))
+        text = f"🔔 10-pull reminders are **on**. I'll ping you in this channel <t:{next_at}:R>."
+    await message.reply(embed=ui.notice(text, 0x5865F2))
 
 
 async def handle_collection(message: discord.Message):
@@ -171,6 +191,7 @@ def help_embed() -> discord.Embed:
         f"You pick first, then everyone can grab one each\n"
         f"`{c.TRIGGER_COLLECTION[0]} [@user]`: browse a collection\n"
         f"`{c.TRIGGER_TRADE} <card ID> @user`: give one of your cards away (they must accept)\n"
+        f"`{c.TRIGGER_REMINDER} on/off`: get pinged when your 10-pull is ready\n"
         f"`{c.TRIGGER_RATES}`: rates, pity, and claim rules\n"
         f"`{c.TRIGGER_HELP}`: this message"
     ))
@@ -200,6 +221,8 @@ async def on_message(message: discord.Message):
         await handle_collection(message)
     elif cmd == config.TRIGGER_TRADE:
         await handle_trade(message, words)
+    elif cmd == config.TRIGGER_REMINDER:
+        await handle_reminder(message, words)
     elif cmd == config.TRIGGER_RATES:
         await message.reply(embed=rates_embed())
     elif cmd == config.TRIGGER_HELP:
@@ -214,6 +237,18 @@ async def edit_message(channel_id, message_id, **kwargs):
         await channel.get_partial_message(message_id).edit(**kwargs)
     except discord.HTTPException as e:
         log.warning("Couldn't update message %s: %s", message_id, e)
+
+
+async def send_reminder(user_id: int, channel_id: int):
+    try:
+        channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
+        await channel.send(
+            f"⏰ <@{user_id}> your 10-pull is ready! Type `{config.TRIGGER_TENPULL}`.\n"
+            f"-# Turn these off with `{config.TRIGGER_REMINDER} off`",
+            allowed_mentions=discord.AllowedMentions(users=[discord.Object(user_id)]),
+        )
+    except discord.HTTPException as e:  # channel gone or no permission: skip this one
+        log.warning("Couldn't send 10-pull reminder to %s in %s: %s", user_id, channel_id, e)
 
 
 @tasks.loop(seconds=config.SWEEP_INTERVAL_SECONDS)
@@ -234,6 +269,8 @@ async def sweep():
             await edit_message(batch["channel_id"], batch["message_id"], embed=embed, view=view)
         for trade in store.sweep_trades(now):
             await edit_message(trade["channel_id"], trade["message_id"], embed=ui.trade_embed(trade), view=None)
+        for row in store.due_reminders(now, config.TENPULL_COOLDOWN_SECONDS):
+            await send_reminder(row["user_id"], row["remind_channel_id"])
     except Exception:
         log.exception("sweep failed")  # keep the loop alive
 

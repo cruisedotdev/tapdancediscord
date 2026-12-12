@@ -95,6 +95,9 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
         self._add_column("users", "last_tenpull", "REAL NOT NULL DEFAULT 0")
+        self._add_column("users", "remind_tenpull", "INTEGER NOT NULL DEFAULT 0")  # tapreminder on/off
+        self._add_column("users", "remind_channel_id", "INTEGER")                 # where to ping
+        self._add_column("users", "tenpull_reminded", "INTEGER NOT NULL DEFAULT 0")  # pinged this cycle?
         self._add_column("drops", "batch_id", "TEXT")
         self._add_column("drops", "slot", "INTEGER")
         self.conn.execute("CREATE INDEX IF NOT EXISTS drops_batch ON drops (batch_id)")
@@ -199,7 +202,8 @@ class Store:
             self.conn.execute(
                 """INSERT INTO users (user_id, last_tenpull, total_pulls) VALUES (?, ?, ?)
                    ON CONFLICT(user_id) DO UPDATE SET
-                       last_tenpull = excluded.last_tenpull, total_pulls = total_pulls + excluded.total_pulls""",
+                       last_tenpull = excluded.last_tenpull, total_pulls = total_pulls + excluded.total_pulls,
+                       tenpull_reminded = 0""",
                 (user_id, now, len(rolls)),
             )
             self.conn.executemany(
@@ -218,6 +222,45 @@ class Store:
                  for i, (uid, (card_id, forced)) in enumerate(zip(uids, rolls))],
             )
         return batch_id
+
+    # --- 10-pull reminders ---------------------------------------------------------
+
+    def set_reminder(self, user_id: int, on: bool, channel_id: int, now: float, cooldown: float) -> bool:
+        """Turn the 10-pull reminder on/off. Returns True if the 10-pull is already ready right now
+        (then no ping is queued for this cycle, since the caller tells the user directly)."""
+        ready = self.next_tenpull_at(user_id, cooldown) <= now
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO users (user_id, remind_tenpull, remind_channel_id, tenpull_reminded)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET remind_tenpull = excluded.remind_tenpull,
+                       remind_channel_id = CASE WHEN excluded.remind_tenpull = 1
+                           THEN excluded.remind_channel_id ELSE remind_channel_id END,
+                       tenpull_reminded = CASE WHEN ? THEN 1 ELSE tenpull_reminded END""",
+                (user_id, int(on), channel_id, int(ready), int(ready)),
+            )
+        return ready
+
+    def reminder_on(self, user_id: int) -> bool:
+        row = self._one("SELECT remind_tenpull FROM users WHERE user_id = ?", user_id)
+        return bool(row and row["remind_tenpull"])
+
+    def set_remind_channel(self, user_id: int, channel_id: int):
+        with self.conn:
+            self.conn.execute("UPDATE users SET remind_channel_id = ? WHERE user_id = ?", (channel_id, user_id))
+
+    def due_reminders(self, now: float, cooldown: float) -> list[sqlite3.Row]:
+        """Users whose 10-pull just became ready and who want a ping. Marks them as pinged."""
+        with self.conn:
+            rows = self.conn.execute(
+                """SELECT user_id, remind_channel_id FROM users
+                   WHERE remind_tenpull = 1 AND tenpull_reminded = 0 AND remind_channel_id IS NOT NULL
+                     AND last_tenpull > 0 AND last_tenpull + ? <= ?""",
+                (cooldown, now),
+            ).fetchall()
+            self.conn.executemany("UPDATE users SET tenpull_reminded = 1 WHERE user_id = ?",
+                                  [(r["user_id"],) for r in rows])
+        return rows
 
     def get_batch(self, batch_id: str) -> sqlite3.Row | None:
         return self._one("SELECT * FROM tenpulls WHERE batch_id = ?", batch_id)

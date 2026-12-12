@@ -53,5 +53,6 @@
 
   {"id": "bard_performance",   "name": "Tap Dance City Bard's Big Performance",        "rarity": "UR",  "file": "ur_bard_performance.png"},
   {"id": "samurai_duel",       "name": "Tap Dance City Samurai Duel",                  "rarity": "UR",  "file": "ur_samurai_duel.png"},
-  {"id": "real_horse",         "name": "The Real Tap Dance City (2004 Japan Cup)",     "rarity": "UR",  "file": "ur_real_tap_dance_city.jpg"}
+  {"id": "real_horse",         "name": "The Real Tap Dance City (2004 Japan Cup)",     "rarity": "UR",  "file": "ur_real_tap_dance_city.jpg"},
+  {"id": "not_tap",            "name": "I Don't Think That's Tap",                     "rarity": "UR",  "file": "ur_nottap.jpg"}
 ]

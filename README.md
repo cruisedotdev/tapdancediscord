@@ -8,6 +8,7 @@ Type `tapgg` to pull a random Tap Dance City card. Each user can pull once every
 | `taptenpull` | Pull 10 at once, once an hour (separate from `tapgg`). Browse them with the dropdown. You pick first, then everyone else can claim **one each** until all 10 expire at 5 min. |
 | `tapcollection [@user]` / `tapcol` | Open the collection viewer: a big image plus a dropdown of the cards you own |
 | `taptrade <card ID> @user` | Give one of your cards away. They press Accept or Decline. |
+| `tapreminder on` / `off` | Get pinged when your 10-pull is ready again. The ping goes to the channel where you last 10-pulled. |
 | `taprates` | Show rates, pity and claim rules |
 | `taphelp` | List the commands |
 
@@ -40,4 +41,4 @@ Type `tapgg` to pull a random Tap Dance City card. Each user can pull once every
 ### Pity
 Each pity tier counts the pulls since you last got that rarity **or higher**. When the count reaches the threshold (SR 10, SSR 100, UR 500), that pull is guaranteed to be at least that rarity. If more than one tier is due at once, the highest one applies.
 
-There are 52 cards: 30 R, 12 SR, 7 SSR and 3 UR. Images come from the [Umamusume Wiki](https://umamusu.wiki/Tap_Dance_City/Gallery) and [GameTora](https://gametora.com/umamusume/characters/tap-dance-city). © Cygames.
+There are 53 cards: 30 R, 12 SR, 7 SSR and 4 UR. Images come from the [Umamusume Wiki](https://umamusu.wiki/Tap_Dance_City/Gallery) and [GameTora](https://gametora.com/umamusume/characters/tap-dance-city). © Cygames.
