@@ -11,14 +11,17 @@ load_dotenv()  # must run before importing config, which reads env vars
 import discord  # noqa: E402
 from discord.ext import tasks  # noqa: E402
 
+import banners  # noqa: E402
 import config  # noqa: E402
 import gacha  # noqa: E402
+import leaderboard  # noqa: E402
 import ui  # noqa: E402
 from core import CARDS, CARDS_BY_ID, store  # noqa: E402
 from storage import normalize_uid  # noqa: E402
 
 log = logging.getLogger("tapgg")
 MENTION_RE = re.compile(r"<@!?(\d+)>")
+ALL_COMMANDS = {a for n in dir(config) if n.startswith("TRIGGER_") for a in config.aliases(getattr(config, n))}
 
 
 class TapBot(discord.Client):
@@ -57,15 +60,19 @@ async def handle_pull(message: discord.Message):
         return
 
     # No awaits between the cooldown check and saving, so a pull can't be claimed twice.
-    rarity, forced_by, pity = gacha.roll_rarity(store.get_pity(user.id))
-    card = gacha.pick_card(CARDS, rarity)
+    (card_id, forced_by, modifier, banner_result), pity = banners.roll_one(
+        store.get_pity(user.id), banners.active(user.id, now))
+    card = CARDS_BY_ID[card_id]
+    rarity = card.rarity
     drop = store.create_drop(user.id, card.id, pity, forced_by, now,
-                             config.CLAIM_EXCLUSIVE_SECONDS, config.CLAIM_EXPIRE_SECONDS)
-    log.info("%s (%s) pulled %s %s [%s]%s", user, user.id, drop["pull_id"], card.id, rarity,
-             f" via {forced_by} pity" if forced_by else "")
+                             config.CLAIM_EXCLUSIVE_SECONDS, config.CLAIM_EXPIRE_SECONDS,
+                             modifier=modifier, banner_result=banner_result)
+    log.info("%s (%s) pulled %s %s [%s]%s%s%s", user, user.id, drop["pull_id"], card.id, rarity,
+             f" via {forced_by} pity" if forced_by else "", f" {modifier}" if modifier else "",
+             f" banner:{banner_result}" if banner_result else "")
 
     sent = await message.reply(
-        content=f"👑 **{user.mention} PULLED A UR!!** 👑" if rarity == "UR" else None,
+        content=hype_line(user, [(card.rarity, modifier)]),
         embed=ui.pull_embed(drop, now),
         file=ui.card_file(card),
         view=ui.pull_view(drop, now),
@@ -86,20 +93,22 @@ async def handle_tenpull(message: discord.Message):
         return
 
     pity = store.get_pity(user.id)
+    banner = banners.active(user.id, now)
     rolls = []
     for _ in range(config.TENPULL_SIZE):
-        rarity, forced_by, pity = gacha.roll_rarity(pity)
-        rolls.append((gacha.pick_card(CARDS, rarity).id, forced_by))
-    # Open the viewer on the best card.
-    best = max(range(len(rolls)), key=lambda i: gacha.RANK[CARDS_BY_ID[rolls[i][0]].rarity])
+        roll, pity = banners.roll_one(pity, banner)
+        rolls.append(roll)
+    # Open the viewer on the best card (rarity first, then a finish).
+    mod_rank = {m["key"]: len(config.MODIFIERS) - i for i, m in enumerate(config.MODIFIERS)}
+    best = max(range(len(rolls)), key=lambda i: (gacha.RANK[CARDS_BY_ID[rolls[i][0]].rarity],
+                                                  mod_rank.get(rolls[i][2], 0)))
     batch_id = store.create_tenpull(user.id, rolls, pity, now, config.CLAIM_EXCLUSIVE_SECONDS,
                                     config.CLAIM_EXPIRE_SECONDS, shown_slot=best)
-    log.info("%s (%s) 10-pulled %s: %s", user, user.id, batch_id, [c for c, _ in rolls])
+    log.info("%s (%s) 10-pulled %s: %s", user, user.id, batch_id, [r[0] for r in rolls])
 
-    has_ur = any(CARDS_BY_ID[c].rarity == "UR" for c, _ in rolls)
     embed, file, view = ui.tenpull_payload(batch_id, now=now)
     sent = await message.reply(
-        content=f"👑 **{user.mention}'s 10-pull has a UR!!** 👑" if has_ur else None,
+        content=hype_line(user, [(CARDS_BY_ID[r[0]].rarity, r[2]) for r in rolls], ten=True),
         embed=embed, file=file, view=view,
         allowed_mentions=discord.AllowedMentions.none(),
     )
@@ -111,19 +120,53 @@ async def handle_reminder(message: discord.Message, words: list[str]):
     user = message.author
     arg = words[1].lower() if len(words) > 1 else None
     if arg not in (None, "on", "off"):
-        await message.reply(embed=ui.notice(f"Usage: `{config.TRIGGER_REMINDER} on` or `{config.TRIGGER_REMINDER} off`"))
+        await message.reply(embed=ui.notice(f"Usage: `{config.name(config.TRIGGER_REMINDER)} on` or `{config.name(config.TRIGGER_REMINDER)} off`"))
         return
     on = (not store.reminder_on(user.id)) if arg is None else arg == "on"  # no argument = toggle
     ready = store.set_reminder(user.id, on, message.channel.id, time.time(), config.TENPULL_COOLDOWN_SECONDS)
     if not on:
         text = "🔕 10-pull reminders are **off**."
     elif ready:
-        text = (f"🔔 10-pull reminders are **on**. Your 10-pull is ready right now, so type `{config.TRIGGER_TENPULL}`! "
+        text = (f"🔔 10-pull reminders are **on**. Your 10-pull is ready right now, so type `{config.name(config.TRIGGER_TENPULL)}`! "
                 f"After that, I'll ping you here when the next one is ready.")
     else:
         next_at = int(store.next_tenpull_at(user.id, config.TENPULL_COOLDOWN_SECONDS))
         text = f"🔔 10-pull reminders are **on**. I'll ping you in this channel <t:{next_at}:R>."
     await message.reply(embed=ui.notice(text, 0x5865F2))
+
+
+def hype_line(user, pulled: list[tuple[str, str | None]], ten: bool = False) -> str | None:
+    """Big shout-out text above the embed for URs and Shiny finishes."""
+    who = f"{user.mention}'s 10-pull has" if ten else f"{user.mention} PULLED"
+    if any(rarity == "UR" for rarity, _ in pulled):
+        return f"👑 **{who} A UR!!** 👑"
+    if any(mod == "shiny" for _, mod in pulled):
+        return f"✨ **{who} A SHINY!!** ✨"
+    return None
+
+
+async def handle_banner(message: discord.Message, words: list[str]):
+    name = config.name(config.TRIGGER_BANNER)
+    if len(words) == 1:
+        embeds, files, view = ui.banner_payload(message.author.id)
+        await message.reply(embeds=embeds, files=files, view=view)
+        return
+    slot, error = banners.match(" ".join(words[1:]))
+    if error:
+        options = " · ".join(f"`{s}` {banners.short_name(c)}" for s, c in banners.todays().items())
+        why = "matches more than one banner" if error == "ambiguous" else "isn't one of today's banners"
+        await message.reply(embed=ui.notice(f"“{' '.join(words[1:])}” {why}.\nToday: {options}\n"
+                                            f"Use `{name} <name, initials or slot>` or `{name} cancel`."))
+        return
+    store.set_banner_slot(message.author.id, None if slot == "cancel" else slot)
+    await message.reply(embed=ui.notice(ui.banner_joined_text(None if slot == "cancel" else slot), 0x5865F2))
+
+
+async def handle_leaderboard(message: discord.Message, words: list[str]):
+    board = leaderboard.BOARD_ALIASES.get(words[1].lower(), "completion") if len(words) > 1 else "completion"
+    guild_id = message.guild.id if message.guild else None
+    embed, view = ui.leaderboard_payload(board, guild_id, message.author.id)
+    await message.reply(embed=embed, view=view)
 
 
 async def handle_collection(message: discord.Message):
@@ -136,7 +179,7 @@ async def handle_collection(message: discord.Message):
 
 
 async def handle_trade(message: discord.Message, words: list[str]):
-    usage = f"Usage: `{config.TRIGGER_TRADE} <card ID> @user`, e.g. `{config.TRIGGER_TRADE} TDC-7F3K @friend`."
+    usage = f"Usage: `{config.name(config.TRIGGER_TRADE)} <card ID> @user`, e.g. `{config.name(config.TRIGGER_TRADE)} TDC-7F3K @friend`."
     uid = next((u for u in map(normalize_uid, words[1:]) if u), None)
     target = first_mention(message)
     if uid is None or target is None:
@@ -149,7 +192,7 @@ async def handle_trade(message: discord.Message, words: list[str]):
     trade, error = store.create_trade(uid, message.author.id, target.id, time.time(), config.TRADE_EXPIRE_SECONDS)
     if error == "not_owner":
         await message.reply(embed=ui.notice(
-            f"You don't own `{uid}`. Check your card IDs with `{config.TRIGGER_COLLECTION[0]}`."))
+            f"You don't own `{uid}`. Check your card IDs with `{config.name(config.TRIGGER_COLLECTION)}`."))
         return
     if error == "busy":
         await message.reply(embed=ui.notice(f"`{uid}` is already in a pending trade."))
@@ -173,8 +216,15 @@ def rates_embed() -> discord.Embed:
     embed.add_field(name="Pity", inline=False, value="\n".join(
         f"• {n} pulls without {tier}+ → guaranteed {tier}" for tier, n in config.PITY.items()))
     embed.add_field(name="Cooldowns", inline=False, value=(
-        f"`{config.TRIGGER_PULL}`: {config.COOLDOWN_SECONDS // 60} min · "
-        f"`{config.TRIGGER_TENPULL}`: {config.TENPULL_COOLDOWN_SECONDS // 3600} h (separate)"))
+        f"`{config.name(config.TRIGGER_PULL)}`: {config.COOLDOWN_SECONDS // 60} min · "
+        f"`{config.name(config.TRIGGER_TENPULL)}`: {config.TENPULL_COOLDOWN_SECONDS // 3600} h (separate)"))
+    embed.add_field(name="Banners", inline=False, value=(
+        f"On a banner, its rarity gets a small boost ("
+        + ", ".join(f"{b['rarity']} +{b['boost']:g}%" for b in config.BANNERS)
+        + f") and each pull of that rarity is a {config.BANNER_FEATURED_CHANCE:.0%} flip for the featured card. "
+        f"See `{config.name(config.TRIGGER_BANNER)}`."))
+    embed.add_field(name="Finishes", inline=False, value=" · ".join(
+        f"{m['emoji']} {m['label']} {m['chance']:g}%" for m in config.MODIFIERS) + " (per card, cosmetic)")
     embed.add_field(name="Claiming", inline=False, value=(
         f"Press **Claim** to keep your pull. After {config.CLAIM_EXCLUSIVE_SECONDS}s anyone can snipe it, "
         f"and after {config.CLAIM_EXPIRE_SECONDS // 60} min it's gone.\n"
@@ -186,14 +236,16 @@ def rates_embed() -> discord.Embed:
 def help_embed() -> discord.Embed:
     c = config
     return discord.Embed(title="Tap Dance City Gacha", color=ui.NEUTRAL, description=(
-        f"`{c.TRIGGER_PULL}`: pull a Tap Dance City (every {c.COOLDOWN_SECONDS // 60} min), then press Claim\n"
-        f"`{c.TRIGGER_TENPULL}`: pull {c.TENPULL_SIZE} at once (every {c.TENPULL_COOLDOWN_SECONDS // 3600} h). "
+        f"`{c.name(c.TRIGGER_PULL)}`: pull a Tap Dance City (every {c.COOLDOWN_SECONDS // 60} min), then press Claim\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_TENPULL))}: pull {c.TENPULL_SIZE} at once (every {c.TENPULL_COOLDOWN_SECONDS // 3600} h). "
         f"You pick first, then everyone can grab one each\n"
-        f"`{c.TRIGGER_COLLECTION[0]} [@user]`: browse a collection\n"
-        f"`{c.TRIGGER_TRADE} <card ID> @user`: give one of your cards away (they must accept)\n"
-        f"`{c.TRIGGER_REMINDER} on/off`: get pinged when your 10-pull is ready\n"
-        f"`{c.TRIGGER_RATES}`: rates, pity, and claim rules\n"
-        f"`{c.TRIGGER_HELP}`: this message"
+        f"`{c.name(c.TRIGGER_COLLECTION)} [@user]`: browse a collection\n"
+        f"`{c.name(c.TRIGGER_TRADE)} <card ID> @user`: give one of your cards away (they must accept)\n"
+        f"`{c.name(c.TRIGGER_REMINDER)} on/off`: get pinged when your 10-pull is ready\n"
+        f"`{c.name(c.TRIGGER_BANNER)} [name | cancel]`: see today's banners, join or leave one\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_LEADERBOARD))} `[ssr | ur]`: server leaderboards\n"
+        f"`{c.name(c.TRIGGER_RATES)}`: rates, pity, and claim rules\n"
+        f"`{c.name(c.TRIGGER_HELP)}`: this message"
     ))
 
 
@@ -202,6 +254,21 @@ def help_embed() -> discord.Embed:
 @client.event
 async def on_ready():
     log.info("Logged in as %s (%s); %d cards loaded", client.user, client.user.id, len(CARDS_BY_ID))
+    # Work out which servers existing players belong to, from where they've pulled/claimed/traded.
+    pairs = set()
+    for user_id, channel_id in store.activity_channels():
+        channel = client.get_channel(channel_id)
+        if channel is not None and getattr(channel, "guild", None):
+            pairs.add((user_id, channel.guild.id))
+    store.mark_seen_many(sorted(pairs))
+    today = banners.todays()
+    log.info("Today's banners: %s", {slot: card.id for slot, card in today.items()})
+
+
+@client.event
+async def on_interaction(interaction: discord.Interaction):
+    if interaction.guild_id and interaction.user:  # claiming/trading also counts as playing here
+        store.mark_seen(interaction.user.id, interaction.guild_id)
 
 
 @client.event
@@ -212,20 +279,28 @@ async def on_message(message: discord.Message):
     if not words:
         return
     cmd = words[0].lower()
+    if cmd not in ALL_COMMANDS:
+        return
+    if message.guild:
+        store.mark_seen(message.author.id, message.guild.id)  # for per-server leaderboards
 
-    if cmd == config.TRIGGER_PULL and len(words) == 1:
+    if cmd in config.aliases(config.TRIGGER_PULL) and len(words) == 1:
         await handle_pull(message)
-    elif cmd == config.TRIGGER_TENPULL and len(words) == 1:
+    elif cmd in config.aliases(config.TRIGGER_TENPULL) and len(words) == 1:
         await handle_tenpull(message)
-    elif cmd in config.TRIGGER_COLLECTION:
+    elif cmd in config.aliases(config.TRIGGER_COLLECTION):
         await handle_collection(message)
-    elif cmd == config.TRIGGER_TRADE:
+    elif cmd in config.aliases(config.TRIGGER_TRADE):
         await handle_trade(message, words)
-    elif cmd == config.TRIGGER_REMINDER:
+    elif cmd in config.aliases(config.TRIGGER_REMINDER):
         await handle_reminder(message, words)
-    elif cmd == config.TRIGGER_RATES:
+    elif cmd in config.aliases(config.TRIGGER_BANNER):
+        await handle_banner(message, words)
+    elif cmd in config.aliases(config.TRIGGER_LEADERBOARD):
+        await handle_leaderboard(message, words)
+    elif cmd in config.aliases(config.TRIGGER_RATES):
         await message.reply(embed=rates_embed())
-    elif cmd == config.TRIGGER_HELP:
+    elif cmd in config.aliases(config.TRIGGER_HELP):
         await message.reply(embed=help_embed())
 
 
@@ -243,8 +318,8 @@ async def send_reminder(user_id: int, channel_id: int):
     try:
         channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
         await channel.send(
-            f"⏰ <@{user_id}> your 10-pull is ready! Type `{config.TRIGGER_TENPULL}`.\n"
-            f"-# Turn these off with `{config.TRIGGER_REMINDER} off`",
+            f"⏰ <@{user_id}> your 10-pull is ready! Type `{config.name(config.TRIGGER_TENPULL)}`.\n"
+            f"-# Turn these off with `{config.name(config.TRIGGER_REMINDER)} off`",
             allowed_mentions=discord.AllowedMentions(users=[discord.Object(user_id)]),
         )
     except discord.HTTPException as e:  # channel gone or no permission: skip this one

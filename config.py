@@ -8,11 +8,15 @@ IMAGES_DIR = BASE_DIR / "assets" / "images"
 DB_FILE = BASE_DIR / "data" / "tapgg.sqlite3"
 
 # --- Triggers (whole message, case-insensitive) -----------------------------
+# Each can be one name ("tapgg") or several aliases (("taptenpull", "tapten")).
+# With aliases, the first one is the name shown in help text.
 TRIGGER_PULL = "tapgg"
 TRIGGER_COLLECTION = ("tapcollection", "tapcol")  # optionally followed by an @mention
 TRIGGER_TENPULL = ("taptenpull", "tapten")
 TRIGGER_TRADE = "taptrade"  # taptrade <card ID> @user
 TRIGGER_REMINDER = "tapreminder"  # tapreminder [on|off]
+TRIGGER_BANNER = "tapbanner"  # tapbanner [name | cancel]
+TRIGGER_LEADERBOARD = ("tapleaderboard", "tapleader", "taplb")  # [completion | ssr | ur]
 TRIGGER_RATES = "taprates"
 TRIGGER_HELP = "taphelp"
 
@@ -52,6 +56,28 @@ RARITIES = [
     {"key": "UR",  "weight": 0.5,  "color": 0xFF3B5C, "stars": "★★★★",    "emoji": "👑"},
 ]
 
+# --- Daily banners ------------------------------------------------------------
+# Every day at midnight (BANNER_TIMEZONE) a random featured card is picked for each slot.
+# While you're on a banner: the banner's rarity gets +boost percentage points (taken
+# from the lowest rarity), and every pull of that rarity has BANNER_FEATURED_CHANCE to
+# be the featured card; otherwise it's one of the OTHER cards of that rarity.
+BANNER_TIMEZONE = "America/Los_Angeles"
+BANNER_FEATURED_CHANCE = 0.5
+BANNERS = [
+    {"slot": "ssr1", "rarity": "SSR", "boost": 0.25},
+    {"slot": "ssr2", "rarity": "SSR", "boost": 0.25},
+    {"slot": "ur",   "rarity": "UR",  "boost": 0.10},
+]
+
+# --- Finishes (cosmetic modifiers) -----------------------------------------------
+# Rolled once per pulled copy, rarest first. chance is a percentage; they can't stack.
+MODIFIERS = [
+    {"key": "shiny",  "label": "Shiny",  "emoji": "✨", "chance": 1.0, "color": 0xF8F4FF},
+    {"key": "gold",   "label": "Gold",   "emoji": "🥇", "chance": 3.0, "color": 0xFFD700},
+    {"key": "silver", "label": "Silver", "emoji": "🥈", "chance": 5.0, "color": 0xC0C0C0},
+    {"key": "copper", "label": "Copper", "emoji": "🥉", "chance": 7.5, "color": 0xB87333},
+]
+
 # --- Pity ----------------------------------------------------------------------
 # After this many pulls in a row without getting <rarity> OR HIGHER, the next pull
 # is guaranteed to be at least <rarity>. Higher rarities reset lower counters.
@@ -60,3 +86,13 @@ PITY = {
     "SSR": 100,
     "UR": 500,
 }
+
+
+def aliases(trigger) -> tuple[str, ...]:
+    """All names a command answers to, whether it's written as "name" or ("name", "alias")."""
+    return (trigger,) if isinstance(trigger, str) else tuple(trigger)
+
+
+def name(trigger) -> str:
+    """The main name of a command, for help text."""
+    return aliases(trigger)[0]

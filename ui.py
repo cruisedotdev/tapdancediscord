@@ -9,8 +9,10 @@ import time
 
 import discord
 
+import banners
 import config
 import gacha
+import leaderboard
 from core import CARDS_BY_ID, store
 
 GRAY = 0x4E5058
@@ -18,9 +20,47 @@ NEUTRAL = 0x2B2D31
 PAGE_SIZE = 25  # Discord's max options per dropdown
 
 
-def card_title(card: gacha.Card) -> str:
+def card_title(card: gacha.Card, modifier: str | None = None) -> str:
     info = gacha.RARITY_INFO[card.rarity]
-    return f"{info['emoji']} {card.rarity} {info['stars']}  {card.name}"
+    title = f"{info['emoji']} {card.rarity} {info['stars']}  {card.name}"
+    if modifier in gacha.MODIFIERS:
+        mod = gacha.MODIFIERS[modifier]
+        title = f"{mod['emoji']} {mod['label'].upper()} · {title}"
+    return title
+
+
+def card_color(card: gacha.Card, modifier: str | None = None) -> int:
+    """Finishes override the rarity color so they stand out."""
+    if modifier in gacha.MODIFIERS:
+        return gacha.MODIFIERS[modifier]["color"]
+    return gacha.RARITY_INFO[card.rarity]["color"]
+
+
+def mod_emoji(modifier: str | None) -> str:
+    return f" {gacha.MODIFIERS[modifier]['emoji']}" if modifier in gacha.MODIFIERS else ""
+
+
+def mod_label(modifier: str | None) -> str:
+    return f" · {gacha.MODIFIERS[modifier]['label']}" if modifier in gacha.MODIFIERS else ""
+
+
+BANNER_LINES = {
+    "won": "🎌 **Won the 50/50!** That's the banner card!",
+    "lost": "🎌 Lost the 50/50, so not the banner card this time.",
+}
+
+
+def extra_lines(drop) -> list[str]:
+    """Pity, banner and finish call-outs for a pulled card."""
+    lines = []
+    if drop["forced_by"]:
+        lines.append(f"🎯 **{drop['forced_by']} pity triggered!**")
+    if drop["banner_result"] in BANNER_LINES:
+        lines.append(BANNER_LINES[drop["banner_result"]])
+    if drop["modifier"] in gacha.MODIFIERS:
+        mod = gacha.MODIFIERS[drop["modifier"]]
+        lines.append(f"{mod['emoji']} **{mod['label']} finish!** ({mod['chance']:g}% chance)")
+    return lines
 
 
 def card_file(card: gacha.Card) -> discord.File:
@@ -47,9 +87,7 @@ def pull_embed(drop, now: float | None = None, new_copy: bool = False) -> discor
     puller, status = drop["puller_id"], drop["status"]
     opens, expires = int(drop["open_at"]), int(drop["expires_at"])
 
-    lines = [f"<@{puller}> pulled a Tap Dance City!"]
-    if drop["forced_by"]:
-        lines.append(f"🎯 **{drop['forced_by']} pity triggered!**")
+    lines = [f"<@{puller}> pulled a Tap Dance City!", *extra_lines(drop)]
     if status == "pending" and now < drop["open_at"]:
         lines.append(f"🔒 Reserved for <@{puller}>. Anyone can grab her <t:{opens}:R>; she leaves <t:{expires}:R>.")
     elif status == "pending":
@@ -61,12 +99,12 @@ def pull_embed(drop, now: float | None = None, new_copy: bool = False) -> discor
     else:
         lines.append("💨 Nobody claimed her, so she wandered off.")
 
-    color = GRAY if status == "expired" else gacha.RARITY_INFO[card.rarity]["color"]
-    embed = discord.Embed(title=card_title(card), description="\n".join(lines), color=color)
+    color = GRAY if status == "expired" else card_color(card, drop["modifier"])
+    embed = discord.Embed(title=card_title(card, drop["modifier"]), description="\n".join(lines), color=color)
     embed.set_image(url=f"attachment://{card.file}")
     embed.add_field(name="Pity", value=pity_line(json.loads(drop["pity_json"])))
     embed.add_field(name="Next pull", value=f"<t:{int(drop['created_at'] + config.COOLDOWN_SECONDS)}:R>")
-    embed.set_footer(text=f"{config.TRIGGER_PULL} to pull · {config.TRIGGER_COLLECTION[0]} to view your collection")
+    embed.set_footer(text=f"{config.name(config.TRIGGER_PULL)} to pull · {config.name(config.TRIGGER_COLLECTION)} to view your collection")
     return embed
 
 
@@ -160,12 +198,15 @@ def tenpull_payload(batch_id: str, slot: int | None = None, now: float | None = 
             status = "💨 gone"
         else:
             status = "🎴 open"
-        pity = " 🎯" if d["forced_by"] else ""
-        lines.append(f"{mark} `{d['slot'] + 1:>2}` {gacha.RARITY_INFO[c.rarity]['emoji']} **{c.rarity}** {c.name}{pity} · {status}")
+        tags = (" 🎯" if d["forced_by"] else "") + (" 🎌" if d["banner_result"] == "won" else "") + mod_emoji(d["modifier"])
+        lines.append(f"{mark} `{d['slot'] + 1:>2}` {gacha.RARITY_INFO[c.rarity]['emoji']} **{c.rarity}** {c.name}{tags} · {status}")
 
     gone = shown["status"] == "expired" or (shown["status"] == "pending" and now >= shown["expires_at"])
-    embed = discord.Embed(title=f"#{slot + 1} · {card_title(card)}", description="\n".join(lines),
-                          color=GRAY if gone else gacha.RARITY_INFO[card.rarity]["color"])
+    callouts = extra_lines(shown)
+    if callouts:
+        lines += ["", f"**#{slot + 1}:** " + " · ".join(callouts)]
+    embed = discord.Embed(title=f"#{slot + 1} · {card_title(card, shown['modifier'])}", description="\n".join(lines),
+                          color=GRAY if gone else card_color(card, shown["modifier"]))
     embed.set_image(url=f"attachment://{card.file}")
     if shown["status"] == "claimed":
         embed.add_field(name="This card", value=f"✅ Claimed by <@{shown['claimed_by']}> · `{shown['pull_id']}`")
@@ -182,7 +223,7 @@ def tenpull_payload(batch_id: str, slot: int | None = None, now: float | None = 
                  else "gone" if d["status"] == "expired" or now >= d["expires_at"] else "up for grabs")
         options.append(discord.SelectOption(
             label=f"#{d['slot'] + 1} {c.name}"[:100], value=str(d["slot"]),
-            description=f"{c.rarity} · {state}", emoji=gacha.RARITY_INFO[c.rarity]["emoji"],
+            description=f"{c.rarity}{mod_label(d['modifier'])} · {state}", emoji=gacha.RARITY_INFO[c.rarity]["emoji"],
             default=d["slot"] == slot,
         ))
     view = discord.ui.View(timeout=None)
@@ -259,7 +300,7 @@ def collection_payload(owner: discord.abc.User, viewer_id: int, page: int = 0, s
     rows = _sorted_owned(owner.id)
     if not rows:
         return notice(f"**{owner.display_name}** doesn't have any Tap Dance Cities yet. "
-                      f"Type `{config.TRIGGER_PULL}` to pull one!"), None, None
+                      f"Type `{config.name(config.TRIGGER_PULL)}` to pull one!"), None, None
 
     index = next((i for i, r in enumerate(rows) if r["uid"] == selected_uid), None)
     pages = math.ceil(len(rows) / PAGE_SIZE)
@@ -275,14 +316,14 @@ def collection_payload(owner: discord.abc.User, viewer_id: int, page: int = 0, s
     summary = " · ".join(f"{gacha.RARITY_INFO[k]['emoji']} {by_rarity[k]}"
                          for k in reversed(list(gacha.RANK)) if k in by_rarity)
 
-    embed = discord.Embed(title=card_title(card), color=gacha.RARITY_INFO[card.rarity]["color"],
+    embed = discord.Embed(title=card_title(card, selected["modifier"]), color=card_color(card, selected["modifier"]),
                           description=f"**{len(rows)}** owned · {summary}")
     embed.set_author(name=f"{owner.display_name}'s Tap Dance Cities", icon_url=owner.display_avatar.url)
     embed.set_image(url=f"attachment://{card.file}")
     embed.add_field(name="Card ID", value=f"`{selected['uid']}`")
     embed.add_field(name="Obtained", value=f"<t:{int(selected['obtained_at'])}:D>")
     embed.add_field(name="Copies", value=f"×{store.count_copies(owner.id, card.id)}")
-    footer = f"{config.TRIGGER_TRADE} {selected['uid']} @user to give this one away"
+    footer = f"{config.name(config.TRIGGER_TRADE)} {selected['uid']} @user to give this one away"
     if pages > 1:
         footer = f"Page {page + 1}/{pages} · " + footer
     embed.set_footer(text=footer)
@@ -291,7 +332,7 @@ def collection_payload(owner: discord.abc.User, viewer_id: int, page: int = 0, s
         discord.SelectOption(
             label=CARDS_BY_ID[r["card_id"]].name[:100],
             value=r["uid"],
-            description=f"{CARDS_BY_ID[r['card_id']].rarity} · {r['uid']}",
+            description=f"{CARDS_BY_ID[r['card_id']].rarity}{mod_label(r['modifier'])} · {r['uid']}",
             emoji=gacha.RARITY_INFO[CARDS_BY_ID[r["card_id"]].rarity]["emoji"],
             default=r["uid"] == selected["uid"],
         )
@@ -309,7 +350,7 @@ async def _refresh_collection(interaction: discord.Interaction, owner_id: int, v
                               page: int, selected_uid: str | None):
     if interaction.user.id != viewer_id:
         await interaction.response.send_message(
-            f"This viewer belongs to <@{viewer_id}>. Type `{config.TRIGGER_COLLECTION[0]}` to open your own.",
+            f"This viewer belongs to <@{viewer_id}>. Type `{config.name(config.TRIGGER_COLLECTION)}` to open your own.",
             ephemeral=True)
         return
     owner = await fetch_user(interaction.client, owner_id)
@@ -364,15 +405,17 @@ TRADE_OUTCOMES = {
 
 def trade_embed(trade) -> discord.Embed:
     card = CARDS_BY_ID[trade["card_id"]]
+    owned = store.get_owned(trade["uid"])
+    modifier = owned["modifier"] if owned else None
     fmt = dict(to=trade["to_id"], frm=trade["from_id"], name=card.name, uid=trade["uid"])
     offer = "🎁 <@{frm}> wants to give <@{to}> **{name}** (`{uid}`).".format(**fmt)
     if trade["status"] == "pending":
         text = offer + f"\n<@{trade['to_id']}>, accept or decline. The offer expires <t:{int(trade['expires_at'])}:R>."
-        color = gacha.RARITY_INFO[card.rarity]["color"]
+        color = card_color(card, modifier)
     else:
         text = offer + "\n" + TRADE_OUTCOMES[trade["status"]].format(**fmt)
         color = 0x3BA55D if trade["status"] == "accepted" else GRAY
-    embed = discord.Embed(title=f"Trade offer · {card_title(card)}", description=text, color=color)
+    embed = discord.Embed(title=f"Trade offer · {card_title(card, modifier)}", description=text, color=color)
     embed.set_thumbnail(url=f"attachment://{card.file}")
     return embed
 
@@ -415,5 +458,121 @@ class TradeButton(discord.ui.DynamicItem[discord.ui.Button],
             await interaction.response.send_message("This offer is already closed.", ephemeral=True)
 
 
+# --- Banners ------------------------------------------------------------------------------
+
+def banner_payload(viewer_id: int, now: float | None = None):
+    """Returns (embeds, files, view): a header plus one embed (with art) per banner."""
+    now = time.time() if now is None else now
+    todays = banners.todays(now)
+    mine = store.get_banner_slot(viewer_id)
+    pct = f"{config.BANNER_FEATURED_CHANCE:.0%}"
+    header = discord.Embed(
+        title="🎌 Today's banners",
+        color=NEUTRAL,
+        description=(
+            f"Join one and every pull of its rarity is a **{pct}** coin flip for the featured card "
+            f"(otherwise one of the other cards of that rarity), plus a small rate boost for that rarity.\n"
+            f"New banners <t:{int(banners.next_reset(now))}:R>. Your pick stays on its slot when they change.\n\n"
+            f"<@{viewer_id}>: " + (f"on **{banners.short_name(todays[mine])}** (`{mine}`)" if mine in todays
+                                   else "not on a banner") +
+            f"\nJoin: `{config.name(config.TRIGGER_BANNER)} <name, initials or slot>` · "
+            f"leave: `{config.name(config.TRIGGER_BANNER)} cancel`"
+        ),
+    )
+    embeds, files = [header], []
+    for slot, card in todays.items():
+        cfg = banners.SLOTS[slot]
+        base = gacha.RARITY_INFO[cfg["rarity"]]["weight"]
+        e = discord.Embed(
+            title=f"{gacha.RARITY_INFO[card.rarity]['emoji']} {cfg['rarity']} banner · {banners.short_name(card)}",
+            color=gacha.RARITY_INFO[card.rarity]["color"],
+            description=(f"Slot `{slot}` · shortcut `{banners.initials(banners.short_name(card))}`\n"
+                         f"{cfg['rarity']} rate {base:g}% → **{base + cfg['boost']:g}%** · "
+                         f"{pct} featured on {cfg['rarity']} pulls"
+                         + ("\n✅ **You're on this banner**" if slot == mine else "")),
+        )
+        e.set_image(url=f"attachment://{card.file}")
+        embeds.append(e)
+        files.append(card_file(card))
+    view = discord.ui.View(timeout=None)
+    for slot, card in todays.items():
+        view.add_item(BannerButton(slot, f"Join: {banners.short_name(card)}"[:80]))
+    view.add_item(BannerButton("cancel", "Leave banner"))
+    return embeds, files, view
+
+
+def banner_joined_text(slot: str | None, now: float | None = None) -> str:
+    if slot is None:
+        return "🎌 You left your banner. Pulls are back to normal rates."
+    card = banners.todays(now)[slot]
+    cfg = banners.SLOTS[slot]
+    return (f"🎌 You're on the **{cfg['rarity']} banner: {banners.short_name(card)}** (`{slot}`). "
+            f"Every {cfg['rarity']} you pull has a {config.BANNER_FEATURED_CHANCE:.0%} chance to be her, "
+            f"and your {cfg['rarity']} rate is up {cfg['boost']:g}%. "
+            f"When banners change at midnight you stay on `{slot}`.")
+
+
+class BannerButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tdc:banner:(?P<slot>[a-z0-9]+)"):
+    def __init__(self, slot: str, label: str = "Join"):
+        style = discord.ButtonStyle.secondary if slot == "cancel" else discord.ButtonStyle.primary
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"tdc:banner:{slot}"))
+        self.slot = slot
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["slot"])
+
+    async def callback(self, interaction: discord.Interaction):
+        slot = None if self.slot == "cancel" else self.slot
+        if slot is not None and slot not in banners.SLOTS:
+            await interaction.response.send_message("That banner doesn't exist anymore.", ephemeral=True)
+            return
+        store.set_banner_slot(interaction.user.id, slot)
+        await interaction.response.send_message(embed=notice(banner_joined_text(slot), 0x5865F2), ephemeral=True)
+
+
+# --- Leaderboards ----------------------------------------------------------------------------
+
+MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
+LB_SIZE = 10
+
+
+def leaderboard_payload(board: str, guild_id: int | None, viewer_id: int):
+    rows = leaderboard.rank(board, guild_id)
+    lines = [f"{MEDALS.get(place, f'`#{place}`')} <@{uid}> · {text}" for place, uid, text in rows[:LB_SIZE]]
+    if not lines:
+        lines = ["Nobody here owns any cards yet."]
+    mine = next((r for r in rows if r[1] == viewer_id), None)
+    if mine and mine not in rows[:LB_SIZE]:
+        lines += ["", f"You: `#{mine[0]}` · {mine[2]}"]
+    if board == "completion":
+        lines += ["", "-# Ranked by unique cards. Full sets tie, then the next set (duplicates) decides."]
+    embed = discord.Embed(title=f"🏆 Leaderboard · {leaderboard.BOARDS[board]}", description="\n".join(lines),
+                          color=0xF2B93B)
+    embed.set_footer(text="Players who've used the bot in this server" if guild_id else "All players")
+    view = discord.ui.View(timeout=None)
+    for key, label in leaderboard.BOARDS.items():
+        view.add_item(LeaderboardButton(key, guild_id or 0, label, current=key == board))
+    return embed, view
+
+
+class LeaderboardButton(discord.ui.DynamicItem[discord.ui.Button],
+                        template=r"tdc:lb:(?P<board>completion|ssr|ur):(?P<guild>\d+)"):
+    def __init__(self, board: str, guild_id: int, label: str = "·", current: bool = False):
+        super().__init__(discord.ui.Button(
+            label=label, custom_id=f"tdc:lb:{board}:{guild_id}", disabled=current,
+            style=discord.ButtonStyle.primary if current else discord.ButtonStyle.secondary))
+        self.board, self.guild_id = board, guild_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["board"], int(match["guild"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        embed, view = leaderboard_payload(self.board, self.guild_id or None, interaction.user.id)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
+
 DYNAMIC_ITEMS = (ClaimButton, PassButton, CollectionSelect, PageButton, TradeButton,
-                 TenPullSelect, TenPullClaimButton)
+                 TenPullSelect, TenPullClaimButton, BannerButton, LeaderboardButton)

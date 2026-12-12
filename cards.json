@@ -50,6 +50,7 @@
   {"id": "ballroom_dance_off", "name": "Tap Dance City Ballroom Dance-Off",            "rarity": "SSR", "file": "ssr_ballroom_dance_off.png"},
   {"id": "samurai_clash",      "name": "Tap Dance City Samurai Clash",                 "rarity": "SSR", "file": "ssr_samurai_clash.png"},
   {"id": "battle_charge",      "name": "Tap Dance City Battle Charge",                 "rarity": "SSR", "file": "ssr_battle_charge.png"},
+  {"id": "tapbehind",          "name": "Tap Dance's Behind",                           "rarity": "SSR", "file": "ssr_tapdancebehind.jpg"},
 
   {"id": "bard_performance",   "name": "Tap Dance City Bard's Big Performance",        "rarity": "UR",  "file": "ur_bard_performance.png"},
   {"id": "samurai_duel",       "name": "Tap Dance City Samurai Duel",                  "rarity": "UR",  "file": "ur_samurai_duel.png"},

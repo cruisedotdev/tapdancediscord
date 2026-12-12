@@ -9,6 +9,9 @@ Type `tapgg` to pull a random Tap Dance City card. Each user can pull once every
 | `tapcollection [@user]` / `tapcol` | Open the collection viewer: a big image plus a dropdown of the cards you own |
 | `taptrade <card ID> @user` | Give one of your cards away. They press Accept or Decline. |
 | `tapreminder on` / `off` | Get pinged when your 10-pull is ready again. The ping goes to the channel where you last 10-pulled. |
+| `tapbanner` | Show today's banners (2 SSR, 1 UR) with their art and Join buttons. |
+| `tapbanner <name>` / `tapbanner cancel` | Join a banner by slot (`ssr1`, `ssr2`, `ur`), card name, initials (`sd` = Samurai Duel) or any unique part of the name. `cancel` leaves. |
+| `tapleaderboard` / `tapleader` / `taplb` `[ssr \| ur]` | Server leaderboards: completion, SSR copies, UR copies (tab buttons switch). |
 | `taprates` | Show rates, pity and claim rules |
 | `taphelp` | List the commands |
 
@@ -35,10 +38,65 @@ Type `tapgg` to pull a random Tap Dance City card. Each user can pull once every
 ## Customizing
 
 - **Rates, pity, cooldown, claim/trade timers, trigger words:** `config.py`
-- **Cards:** add an image to `assets/images/` and an entry to `cards.json`. Give each card a unique `id`, and don't change the `id` of a card people already own, because collections are stored by `id`.
+- **Cards:** see [Adding new cards](#adding-new-cards) below.
+- **Command names / aliases:** in `config.py`, each `TRIGGER_...` can be one name (`"tapgg"`) or several (`("taptenpull", "tapten")`). With several, the first is the one shown in help text.
 - **Data:** `data/tapgg.sqlite3`. Stop the bot and delete it to wipe all collections, pity, cooldowns and trades.
 
-### Pity
+## Adding new cards
+
+The card list is the `cards.json` file. The bot reads it on startup, so adding a card is: drop in an image, add one line, restart. You don't touch the SQLite database at all. It only records *who owns which copy*, by card `id`.
+
+### 1. Add the image
+
+- Put the file in `assets/images/`. `.png`, `.jpg` and `.gif` (animated works) are all fine.
+- **Keep it under ~2 MB.** Discord's upload limit is 10 MB, and smaller files make pulls load faster. Anything over ~1400 px wide or tall can be shrunk without visible loss.
+- **Name it** `<rarity>_<short_name>.<ext>`, lowercase with no spaces, e.g. `ssr_beach_episode.png`. The rarity prefix is only for your own tidiness; the bot uses the `rarity` field below.
+
+### 2. Add a line to `cards.json`
+
+Add an entry inside the `[ ... ]` list. Each entry looks like this:
+
+```json
+{"id": "beach_episode", "name": "Tap Dance City Beach Episode", "rarity": "SSR", "file": "ssr_beach_episode.png"},
+```
+
+| Field | What to put |
+|---|---|
+| `id` | A short, unique, permanent code: lowercase letters, numbers and `_`. **Never change or reuse an `id` once people own the card**, because collections are saved by `id`. |
+| `name` | What players see. Should be unique, and can be changed any time. |
+| `rarity` | Exactly one of `R`, `SR`, `SSR`, `UR` (uppercase). Can be changed any time; owned copies follow the change. |
+| `file` | The image's file name inside `assets/images/`, matching exactly (including `.png`/`.jpg`). |
+
+**JSON gotchas:** every entry except the last one in the list needs a comma after its `}`. Use straight double quotes `"`. To put a `"` inside a name, write `\"`, as in `"Tap Dance City \"Excellent!!\" Sticker"`. If you're unsure, paste the file into https://jsonlint.com to check it.
+
+### 3. Check it, then deploy
+
+- Run the bot locally (`.venv/bin/python bot.py`). It refuses to start if something's wrong, and tells you exactly what: a missing image, an unknown rarity, a duplicate `id`, or broken JSON. If the log says `... N cards loaded`, the card is in.
+- Then commit and push to `main`, and press **Restart** in the PebbleHost panel. The server pulls the new image and `cards.json` automatically.
+
+### Changing or removing cards
+
+- **Rename or change rarity:** edit `name`/`rarity` and restart. Everyone's existing copies update.
+- **Swap the art:** replace the image file (or point `file` at a new one) and restart.
+- **Remove from the pool:** don't delete entries people may already own. Their copies would point at a card that no longer exists, and the bot's collection viewer would error for them. If a card needs to go, ask first, and the bot can get a "retired cards" option that keeps owned copies but stops them dropping.
+- **Rates:** every card in a rarity has an equal chance. Adding more SSR cards doesn't make SSRs more common; it spreads the same 3% across more cards. Overall rarity chances are in `config.py`.
+
+## Banners
+Every day at midnight Pacific, 2 SSR cards and 1 UR card are picked as featured banners. Banners avoid repeating yesterday's cards when possible. While you're on a banner:
+- Its rarity gets a small boost (SSR 3% → 3.25%, UR 0.5% → 0.6%), taken from the R rate.
+- Every pull of that rarity is a **50/50**: either the featured card, or one of the *other* cards of that rarity. The pull shows "Won/Lost the 50/50".
+- You stay on your slot when banners change, so being on `ur` means you're on whichever card is today's UR banner.
+- It applies to `tapgg` and `taptenpull`. Settings are under "Daily banners" in `config.py`.
+
+## Finishes
+Each pulled copy can roll a cosmetic finish: ✨ Shiny 1%, 🥇 Gold 3%, 🥈 Silver 5%, 🥉 Copper 7.5% (none 83.5%). The finish belongs to that copy. It shows in pulls, the collection viewer and trades, and it stays with the card when traded. Percentages are under "Finishes" in `config.py`.
+
+## Leaderboards
+Per server: they rank players who've used the bot in that server. Existing players are picked up automatically from where they've pulled before.
+- **Completion:** unique cards owned. Once people complete the set they're tied, and the *next* set breaks the tie (how many cards they own a 2nd copy of, then a 3rd, …).
+- **SSR copies / UR copies:** total copies of that rarity, duplicates included.
+
+## Pity
 Each pity tier counts the pulls since you last got that rarity **or higher**. When the count reaches the threshold (SR 10, SSR 100, UR 500), that pull is guaranteed to be at least that rarity. If more than one tier is due at once, the highest one applies.
 
-There are 53 cards: 30 R, 12 SR, 7 SSR and 4 UR. Images come from the [Umamusume Wiki](https://umamusu.wiki/Tap_Dance_City/Gallery) and [GameTora](https://gametora.com/umamusume/characters/tap-dance-city). © Cygames.
+There are 54 cards: 30 R, 12 SR, 8 SSR and 4 UR. Images come from the [Umamusume Wiki](https://umamusu.wiki/Tap_Dance_City/Gallery) and [GameTora](https://gametora.com/umamusume/characters/tap-dance-city). © Cygames.

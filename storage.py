@@ -60,6 +60,19 @@ CREATE TABLE IF NOT EXISTS tenpulls (
     channel_id INTEGER,
     message_id INTEGER
 );
+-- Today's featured banner cards (one row per day and slot).
+CREATE TABLE IF NOT EXISTS banners (
+    day     TEXT NOT NULL,  -- YYYY-MM-DD in config.BANNER_TIMEZONE
+    slot    TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    PRIMARY KEY (day, slot)
+);
+-- Which servers each player has used the bot in (for per-server leaderboards).
+CREATE TABLE IF NOT EXISTS seen (
+    user_id  INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, guild_id)
+);
 CREATE TABLE IF NOT EXISTS trades (
     trade_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     uid        TEXT    NOT NULL,
@@ -98,6 +111,10 @@ class Store:
         self._add_column("users", "remind_tenpull", "INTEGER NOT NULL DEFAULT 0")  # tapreminder on/off
         self._add_column("users", "remind_channel_id", "INTEGER")                 # where to ping
         self._add_column("users", "tenpull_reminded", "INTEGER NOT NULL DEFAULT 0")  # pinged this cycle?
+        self._add_column("users", "banner_slot", "TEXT")          # chosen banner slot, or NULL
+        self._add_column("drops", "modifier", "TEXT")             # shiny/gold/silver/copper or NULL
+        self._add_column("drops", "banner_result", "TEXT")        # won/lost the 50/50, or NULL
+        self._add_column("owned", "modifier", "TEXT")
         self._add_column("drops", "batch_id", "TEXT")
         self._add_column("drops", "slot", "INTEGER")
         self.conn.execute("CREATE INDEX IF NOT EXISTS drops_batch ON drops (batch_id)")
@@ -158,7 +175,8 @@ class Store:
     # --- pulls ------------------------------------------------------------------------
 
     def create_drop(self, user_id: int, card_id: str, pity: dict[str, int], forced_by: str | None,
-                    now: float, exclusive_for: float, expire_after: float) -> sqlite3.Row:
+                    now: float, exclusive_for: float, expire_after: float,
+                    modifier: str | None = None, banner_result: str | None = None) -> sqlite3.Row:
         """Record a pull: starts the cooldown, saves pity, and creates an unclaimed drop."""
         uid = self._new_uid()
         with self.conn:
@@ -175,9 +193,10 @@ class Store:
             )
             self.conn.execute(
                 """INSERT INTO drops (pull_id, puller_id, card_id, created_at, open_at, expires_at,
-                       status, forced_by, pity_json) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                       status, forced_by, pity_json, modifier, banner_result)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
                 (uid, user_id, card_id, now, now + exclusive_for, now + expire_after,
-                 forced_by, json.dumps(pity)),
+                 forced_by, json.dumps(pity), modifier, banner_result),
             )
         return self.get_drop(uid)
 
@@ -185,9 +204,11 @@ class Store:
         row = self._one("SELECT last_tenpull FROM users WHERE user_id = ?", user_id)
         return (row["last_tenpull"] if row else 0) + cooldown
 
-    def create_tenpull(self, user_id: int, rolls: list[tuple[str, str | None]], pity: dict[str, int],
+    def create_tenpull(self, user_id: int, rolls: list[tuple], pity: dict[str, int],
                        now: float, exclusive_for: float, expire_after: float, shown_slot: int = 0) -> str:
-        """rolls: [(card_id, forced_by), ...]. Starts the 10-pull cooldown and returns the batch id."""
+        """rolls: [(card_id, forced_by, modifier, banner_result), ...] (the last two are optional).
+        Starts the 10-pull cooldown and returns the batch id."""
+        rolls = [tuple(r) + (None,) * (4 - len(r)) for r in rolls]
         while True:
             batch_id = "".join(secrets.choice(ID_ALPHABET) for _ in range(6))
             if not self._one("SELECT 1 FROM tenpulls WHERE batch_id = ?", batch_id):
@@ -217,9 +238,11 @@ class Store:
             )
             self.conn.executemany(
                 """INSERT INTO drops (pull_id, puller_id, card_id, created_at, open_at, expires_at,
-                       status, forced_by, batch_id, slot) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
-                [(uid, user_id, card_id, now, now + exclusive_for, now + expire_after, forced, batch_id, i)
-                 for i, (uid, (card_id, forced)) in enumerate(zip(uids, rolls))],
+                       status, forced_by, batch_id, slot, modifier, banner_result)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
+                [(uid, user_id, card_id, now, now + exclusive_for, now + expire_after, forced, batch_id, i,
+                  modifier, result)
+                 for i, (uid, (card_id, forced, modifier, result)) in enumerate(zip(uids, rolls))],
             )
         return batch_id
 
@@ -308,8 +331,8 @@ class Store:
                 (user_id, pull_id),
             )
             self.conn.execute(
-                "INSERT INTO owned (uid, card_id, owner_id, obtained_at) VALUES (?, ?, ?, ?)",
-                (pull_id, drop["card_id"], user_id, now),
+                "INSERT INTO owned (uid, card_id, owner_id, obtained_at, modifier) VALUES (?, ?, ?, ?, ?)",
+                (pull_id, drop["card_id"], user_id, now, drop["modifier"]),
             )
             if batch and user_id == drop["puller_id"]:
                 # The puller has made their pick: the rest open up to everyone right away.
@@ -360,6 +383,63 @@ class Store:
     def count_copies(self, user_id: int, card_id: str) -> int:
         return self._one("SELECT COUNT(*) AS n FROM owned WHERE owner_id = ? AND card_id = ?",
                          user_id, card_id)["n"]
+
+    # --- banners -------------------------------------------------------------------------
+
+    def get_banners(self, day: str) -> dict[str, str]:
+        rows = self.conn.execute("SELECT slot, card_id FROM banners WHERE day = ?", (day,))
+        return {r["slot"]: r["card_id"] for r in rows}
+
+    def set_banners(self, day: str, slots: dict[str, str]):
+        with self.conn:
+            self.conn.executemany("INSERT OR REPLACE INTO banners (day, slot, card_id) VALUES (?, ?, ?)",
+                                  [(day, slot, card_id) for slot, card_id in slots.items()])
+
+    def get_banner_slot(self, user_id: int) -> str | None:
+        row = self._one("SELECT banner_slot FROM users WHERE user_id = ?", user_id)
+        return row["banner_slot"] if row else None
+
+    def set_banner_slot(self, user_id: int, slot: str | None):
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO users (user_id, banner_slot) VALUES (?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET banner_slot = excluded.banner_slot""",
+                (user_id, slot),
+            )
+
+    # --- leaderboards ------------------------------------------------------------------
+
+    def mark_seen(self, user_id: int, guild_id: int):
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO seen (user_id, guild_id) VALUES (?, ?)", (user_id, guild_id))
+
+    def mark_seen_many(self, pairs: list[tuple[int, int]]):
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO seen (user_id, guild_id) VALUES (?, ?)", pairs)
+
+    def activity_channels(self) -> list[tuple[int, int]]:
+        """(user_id, channel_id) pairs from past pulls, claims and trades, to work out which
+        servers existing players belong to."""
+        rows = self.conn.execute(
+            """SELECT d.puller_id AS u, COALESCE(d.channel_id, t.channel_id) AS c
+                 FROM drops d LEFT JOIN tenpulls t ON t.batch_id = d.batch_id
+               UNION
+               SELECT d.claimed_by, COALESCE(d.channel_id, t.channel_id)
+                 FROM drops d LEFT JOIN tenpulls t ON t.batch_id = d.batch_id WHERE d.claimed_by IS NOT NULL
+               UNION SELECT from_id, channel_id FROM trades
+               UNION SELECT to_id, channel_id FROM trades"""
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows if r[0] and r[1]]
+
+    def ownership_counts(self, guild_id: int | None) -> list[sqlite3.Row]:
+        """(owner_id, card_id, n) for every player, or only players seen in `guild_id`."""
+        if guild_id is None:
+            return self.conn.execute(
+                "SELECT owner_id, card_id, COUNT(*) AS n FROM owned GROUP BY owner_id, card_id").fetchall()
+        return self.conn.execute(
+            """SELECT owner_id, card_id, COUNT(*) AS n FROM owned
+               WHERE owner_id IN (SELECT user_id FROM seen WHERE guild_id = ?)
+               GROUP BY owner_id, card_id""", (guild_id,)).fetchall()
 
     # --- trades --------------------------------------------------------------------------
 
