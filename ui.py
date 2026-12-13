@@ -616,6 +616,161 @@ class RecycleButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.response.edit_message(embed=embed, view=None)
 
 
+# --- Recycling duplicates ---------------------------------------------------------------------
+
+KEEP_NICK, KEEP_FINISH = 1, 2          # settings bitmask; tiers use the bits after these
+TIER_BIT = {k: 4 << i for i, k in enumerate(gacha.RARITY_KEYS)}
+
+
+def dupe_plan(owner_id: int, flags: int, now: float | None = None):
+    """Which copies taprecycledupe would sell. Keeps the best copy of every card (nicknamed, then
+    best finish, then oldest). Returns [(owned row, carats)] best value first."""
+    now = time.time() if now is None else now
+    mult = effects.recycle_multiplier(owner_id, now)
+    by_card = {}
+    for r in store.owned_by(owner_id):
+        by_card.setdefault(r["card_id"], []).append(r)
+    plan = []
+    for card_id, copies in by_card.items():
+        card = CARDS_BY_ID[card_id]
+        if flags & TIER_BIT[card.rarity]:
+            continue
+        copies.sort(key=lambda c: (c["nickname"] is None, -gacha.FINISH_ORDER.index(c["modifier"]), c["obtained_at"]))
+        for c in copies[1:]:  # copies[0] is the one you keep
+            if flags & KEEP_NICK and c["nickname"]:
+                continue
+            if flags & KEEP_FINISH and c["modifier"]:
+                continue
+            if store.in_pending_trade(c["uid"], now):
+                continue
+            plan.append((c, round(gacha.recycle_value(card, c["modifier"]) * mult)))
+    plan.sort(key=lambda p: (-p[1], p[0]["uid"]))
+    return plan
+
+
+def dupes_payload(owner_id: int, flags: int = 0, now: float | None = None):
+    now = time.time() if now is None else now
+    plan = dupe_plan(owner_id, flags, now)
+    total = sum(v for _, v in plan)
+    exp = int(now + config.RECYCLE_DUPES_CONFIRM_SECONDS)
+
+    counts = {}
+    for c, v in plan:
+        rarity = CARDS_BY_ID[c["card_id"]].rarity
+        n, s = counts.get(rarity, (0, 0))
+        counts[rarity] = (n + 1, s + v)
+    lines = []
+    if plan:
+        lines.append(f"Sells **{len(plan)}** duplicate{'s' if len(plan) != 1 else ''} for {carats(total)}. "
+                     f"Your best copy of every card is kept.")
+        lines.append(" · ".join(f"{gacha.RARITY_INFO[k]['emoji']} {k} ×{counts[k][0]} ({counts[k][1]:,})"
+                                for k in reversed(gacha.RARITY_KEYS) if k in counts))
+        lines.append("")
+        for c, v in plan[:12]:
+            card = CARDS_BY_ID[c["card_id"]]
+            nick = f" “{c['nickname']}”" if c["nickname"] else ""
+            lines.append(f"`{c['uid']}` {gacha.RARITY_INFO[card.rarity]['emoji']}{mod_emoji(c['modifier'])} "
+                         f"{card.name}{nick} · {v:,}")
+        if len(plan) > 12:
+            lines.append(f"-# …and {len(plan) - 12} more")
+    else:
+        lines.append("Nothing to recycle with these settings. Every card you own is either your only copy or protected.")
+    if effects.recycle_multiplier(owner_id, now) > 1:
+        lines.append("🎓 Tap's College Funding is doubling these payouts!")
+    protected = [name for bit, name in ((KEEP_NICK, "nicknamed"), (KEEP_FINISH, "finishes")) if flags & bit]
+    protected += [k for k in gacha.RARITY_KEYS if flags & TIER_BIT[k]]
+    lines += ["", f"🛡️ Protected: **{', '.join(protected) or 'nothing'}** · confirm <t:{exp}:R>"]
+
+    embed = discord.Embed(title="♻️ Recycle duplicates", description="\n".join(lines)[:4096],
+                          color=0x3BA55D if plan else GRAY)
+    view = discord.ui.View(timeout=None)
+    view.add_item(DupeTierSelect(owner_id, flags, exp))
+    view.add_item(DupeButton("nick", owner_id, flags, exp))
+    view.add_item(DupeButton("fin", owner_id, flags, exp))
+    view.add_item(DupeButton("go", owner_id, flags, exp, disabled=not plan))
+    view.add_item(DupeButton("no", owner_id, flags, exp))
+    return embed, view
+
+
+async def _dupe_guard(interaction: discord.Interaction, owner_id: int, exp: int) -> bool:
+    if interaction.user.id != owner_id:
+        await interaction.response.send_message("These aren't your cards to recycle.", ephemeral=True)
+        return False
+    if time.time() > exp:
+        await interaction.response.edit_message(embed=notice("⌛ Timed out. Nothing was recycled."), view=None)
+        return False
+    return True
+
+
+class DupeButton(discord.ui.DynamicItem[discord.ui.Button],
+                 template=r"tdc:rd:(?P<act>nick|fin|go|no):(?P<owner>\d+):(?P<flags>\d+):(?P<exp>\d+)"):
+    def __init__(self, act: str, owner_id: int, flags: int, exp: int, disabled: bool = False):
+        if act in ("nick", "fin"):
+            on = bool(flags & (KEEP_NICK if act == "nick" else KEEP_FINISH))
+            label = ("Keep nicknamed" if act == "nick" else "Keep finishes") + (": ON" if on else ": off")
+            style, emoji = (discord.ButtonStyle.success if on else discord.ButtonStyle.secondary), ("🏷️" if act == "nick" else "✨")
+        elif act == "go":
+            label, style, emoji = "Recycle them", discord.ButtonStyle.danger, "♻️"
+        else:
+            label, style, emoji = "Cancel", discord.ButtonStyle.secondary, "✋"
+        super().__init__(discord.ui.Button(label=label, style=style, emoji=emoji, disabled=disabled,
+                                           custom_id=f"tdc:rd:{act}:{owner_id}:{flags}:{exp}"))
+        self.act, self.owner_id, self.flags, self.exp = act, owner_id, flags, exp
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["act"], int(match["owner"]), int(match["flags"]), int(match["exp"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        if not await _dupe_guard(interaction, self.owner_id, self.exp):
+            return
+        if self.act == "no":
+            await interaction.response.edit_message(embed=notice("✋ Cancelled. Nothing was recycled."), view=None)
+            return
+        if self.act in ("nick", "fin"):
+            flags = self.flags ^ (KEEP_NICK if self.act == "nick" else KEEP_FINISH)
+            embed, view = dupes_payload(self.owner_id, flags)
+            await interaction.response.edit_message(embed=embed, view=view)
+            return
+        now = time.time()
+        plan = dupe_plan(self.owner_id, self.flags, now)  # recomputed, so it matches what you own right now
+        done, paid, balance = store.recycle_many(self.owner_id, [(c["uid"], v) for c, v in plan], now)
+        embed = discord.Embed(
+            title="♻️ Duplicates recycled",
+            color=0x3BA55D,
+            description=(f"Recycled **{done}** duplicate{'s' if done != 1 else ''} for **+{paid:,}** "
+                         f"{config.CARAT_EMOJI}\nBalance: {carats(balance)}"),
+        )
+        await interaction.response.edit_message(embed=embed, view=None)
+
+
+class DupeTierSelect(discord.ui.DynamicItem[discord.ui.Select],
+                     template=r"tdc:rdt:(?P<owner>\d+):(?P<flags>\d+):(?P<exp>\d+)"):
+    def __init__(self, owner_id: int, flags: int, exp: int):
+        options = [discord.SelectOption(label=f"Protect {k}", value=k, emoji=gacha.RARITY_INFO[k]["emoji"],
+                                        default=bool(flags & TIER_BIT[k]))
+                   for k in reversed(gacha.RARITY_KEYS)]
+        super().__init__(discord.ui.Select(custom_id=f"tdc:rdt:{owner_id}:{flags}:{exp}", options=options,
+                                           min_values=0, max_values=len(options),
+                                           placeholder="🛡️ Protect tiers (none)"))
+        self.owner_id, self.flags, self.exp = owner_id, flags, exp
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["owner"]), int(match["flags"]), int(match["exp"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        if not await _dupe_guard(interaction, self.owner_id, self.exp):
+            return
+        chosen = set((interaction.data or {}).get("values") or [])
+        flags = self.flags & (KEEP_NICK | KEEP_FINISH)
+        for k in chosen:
+            if k in TIER_BIT:
+                flags |= TIER_BIT[k]
+        embed, view = dupes_payload(self.owner_id, flags)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
 # --- Banners ------------------------------------------------------------------------------
 
 def banner_payload(viewer_id: int, now: float | None = None):
@@ -738,4 +893,4 @@ class LeaderboardButton(discord.ui.DynamicItem[discord.ui.Button],
 
 DYNAMIC_ITEMS = (ClaimButton, PassButton, CollectionSelect, PageButton, TradeButton,
                  TenPullSelect, TenPullClaimButton, BannerButton, LeaderboardButton,
-                 RecycleButton)
+                 RecycleButton, DupeButton, DupeTierSelect)

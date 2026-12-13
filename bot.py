@@ -354,6 +354,7 @@ def help_embed(admin: bool = False) -> discord.Embed:
         f"`{c.name(c.TRIGGER_REMINDER)} on/off`: get pinged when your 10-pull is ready\n"
         f"`{c.name(c.TRIGGER_BANNER)} [name | cancel]`: see today's banners, join or leave one\n"
         f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_RECYCLE))} `<card ID>`: destroy a copy for {c.CARAT_EMOJI} Carats\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_RECYCLE_DUPES))}: recycle all your duplicates at once (keeps your best copy)\n"
         f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_SHOP))}: spend Carats (plus a daily shop)\n"
         f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_DAILY))}: free daily Carats, more with a streak\n"
         f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_LEADERBOARD))} `[ssr | ur | cards | carats]`: server leaderboards\n"
@@ -417,6 +418,9 @@ async def on_message(message: discord.Message):
         await handle_banner(message, words)
     elif cmd in config.aliases(config.TRIGGER_LEADERBOARD):
         await handle_leaderboard(message, words)
+    elif cmd in config.aliases(config.TRIGGER_RECYCLE_DUPES):
+        embed, view = ui.dupes_payload(message.author.id)
+        await message.reply(embed=embed, view=view)
     elif cmd in config.aliases(config.TRIGGER_RECYCLE):
         await handle_recycle(message, words)
     elif cmd in config.aliases(config.TRIGGER_SHOP):

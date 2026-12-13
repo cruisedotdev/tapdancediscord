@@ -18,6 +18,7 @@ TRIGGER_REMINDER = "tapreminder"  # tapreminder [on|off]
 TRIGGER_BANNER = "tapbanner"  # tapbanner [name | cancel]
 TRIGGER_LEADERBOARD = ("tapleaderboard", "tapleader", "taplb")  # [completion | ssr | ur]
 TRIGGER_RECYCLE = ("taprecycle", "taprec", "tapr")  # taprecycle <card ID>
+TRIGGER_RECYCLE_DUPES = ("taprecycledupe", "taprecdupe", "taprd")  # sell all duplicates
 TRIGGER_SHOP = ("tapshop", "taps")
 TRIGGER_DAILY = ("tapdaily", "tapd")
 # Admin-only (user IDs in ADMIN_IDS):
@@ -62,6 +63,7 @@ CARAT_EMOJI = "<:carat:1581511332040147087>"
 RECYCLE_VALUES = {"R": 5, "SR": 20, "SSR": 100, "UR": 500}
 RECYCLE_FINISH_MULTIPLIER = {"copper": 1.5, "silver": 2, "gold": 3, "shiny": 5}
 RECYCLE_CONFIRM_SECONDS = 120  # the Confirm button stops working after this
+RECYCLE_DUPES_CONFIRM_SECONDS = 300  # taprecycledupe screen (more time to flip settings)
 
 # Carats for claiming a card (snipes = claiming someone else's pull, ×SNIPE_REWARD_MULTIPLIER).
 CLAIM_REWARDS = {"R": 10, "SR": 30, "SSR": 100, "UR": 400}

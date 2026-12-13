@@ -688,6 +688,21 @@ class Store:
             self._add_carats_nocommit(user_id, amount)
         return True
 
+    def recycle_many(self, owner_id: int, items: list[tuple[str, int]], now: float) -> tuple[int, int, int]:
+        """Destroy several owned cards at once. items: [(uid, carats)]. Skips any that changed hands
+        or went into a trade since. Returns (cards recycled, carats paid, new balance)."""
+        done, paid = 0, 0
+        with self.conn:
+            for uid, value in items:
+                if self._one("SELECT 1 FROM trades WHERE uid = ? AND status = 'pending' AND expires_at > ?", uid, now):
+                    continue
+                cur = self.conn.execute("DELETE FROM owned WHERE uid = ? AND owner_id = ?", (uid, owner_id))
+                if cur.rowcount == 1:
+                    done, paid = done + 1, paid + value
+            if paid:
+                self._add_carats_nocommit(owner_id, paid)
+        return done, paid, self.get_carats(owner_id)
+
     # --- admin ------------------------------------------------------------------------------
 
     def reset_cooldowns(self, user_id: int):

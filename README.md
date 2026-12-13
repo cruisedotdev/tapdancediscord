@@ -13,6 +13,7 @@ Type `tapgg` to pull a random Tap Dance City card. Each user can pull once every
 | `tapbanner <name>` / `tapbanner cancel` | Join a banner by slot (`ssr1`, `ssr2`, `ur`), card name, initials (`sd` = Samurai Duel) or any unique part of the name. `cancel` leaves. |
 | `tapleaderboard` / `tapleader` / `taplb` `[ssr \| ur \| cards \| carats]` | Server leaderboards: completion, SSR copies, UR copies, total cards, Carats (tab buttons switch). |
 | `taprecycle` / `taprec` / `tapr` `<card ID>` | Destroy one of your copies for Carats (asks for confirmation). |
+| `taprecycledupe` / `taprecdupe` / `taprd` | Recycle every duplicate at once, keeping your best copy of each card. Toggles protect nicknamed copies, finishes and whole tiers (all off by default). |
 | `tapshop` / `taps` | The Carat shop plus today's daily shop. Purchases are private. |
 | `tapdaily` / `tapd` | Free daily Carats; a streak pays more. |
 | `taprates` | Show rates, pity and claim rules |
