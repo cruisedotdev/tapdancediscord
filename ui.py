@@ -11,9 +11,10 @@ import discord
 
 import banners
 import config
+import effects
 import gacha
 import leaderboard
-from core import CARDS_BY_ID, store
+from core import CARDS, CARDS_BY_ID, store
 
 GRAY = 0x4E5058
 NEUTRAL = 0x2B2D31
@@ -60,7 +61,37 @@ def extra_lines(drop) -> list[str]:
     if drop["modifier"] in gacha.MODIFIERS:
         mod = gacha.MODIFIERS[drop["modifier"]]
         lines.append(f"{mod['emoji']} **{mod['label']} finish!** ({mod['chance']:g}% chance)")
+    if drop["used_items"]:
+        lines.append("🛒 Used: " + ", ".join(effects.EFFECT_LABELS.get(k, k) for k in drop["used_items"].split(",")))
     return lines
+
+
+def claimed_line(drop, new_copy: bool = False) -> str:
+    who, puller = drop["claimed_by"], drop["puller_id"]
+    if drop["intercepted"]:
+        return f"🐴 <@{who}> claimed her, but **Air Shakur's Trojan** intercepted the card! She's gone somewhere else..."
+    verb = "✅ Claimed" if who == puller else "🏴‍☠️ Sniped"
+    reward = f" · +{drop['reward']:,} {config.CARAT_EMOJI}" if drop["reward"] else ""
+    return f"{verb} by <@{who}> · ID `{drop['pull_id']}`{reward}" + (" · ✨ **NEW!**" if new_copy else "")
+
+
+def completion_bonuses(user_id: int, now: float | None = None) -> list[str]:
+    """Pay any one-time completion bonuses the user just earned. Returns announcement lines."""
+    now = time.time() if now is None else now
+    owned = {r["card_id"] for r in store.owned_by(user_id)}
+    lines = []
+    for key, amount in config.COMPLETION_REWARDS.items():
+        pool = CARDS_BY_ID.values() if key == "ALL" else CARDS.get(key, [])
+        if pool and all(c.id in owned for c in pool) and store.give_reward(user_id, f"complete_{key}", amount, now):
+            what = "the **entire** Tap Dance City collection" if key == "ALL" else f"every **{key}**"
+            lines.append(f"🎉 <@{user_id}> collected {what}! **+{amount:,}** {config.CARAT_EMOJI}")
+    return lines
+
+
+async def announce_bonuses(interaction: discord.Interaction, user_id: int):
+    lines = completion_bonuses(user_id)
+    if lines:
+        await interaction.followup.send("\n".join(lines), allowed_mentions=discord.AllowedMentions(users=[discord.Object(user_id)]))
 
 
 def card_file(card: gacha.Card) -> discord.File:
@@ -73,6 +104,36 @@ def pity_line(pity: dict[str, int]) -> str:
 
 def notice(text: str, color=GRAY) -> discord.Embed:
     return discord.Embed(description=text, color=color)
+
+
+def carats(n: int) -> str:
+    return f"{config.CARAT_EMOJI} **{n:,}** Carats"
+
+
+HIDDEN_EFFECTS = {"trojan", "castle"}  # the trojan is secret; the castle shows as a badge
+
+
+def active_effects_text(user_id: int, now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    parts = []
+    for e in store.effects_of(user_id, now):
+        if e["kind"] in HIDDEN_EFFECTS:
+            continue
+        label = effects.EFFECT_LABELS.get(e["kind"], e["kind"])
+        if e["until"]:
+            parts.append(f"{label} (ends <t:{int(e['until'])}:R>)")
+        else:
+            parts.append(f"{label} ×{e['charges']}")
+    return "\n".join(parts)[:1024]
+
+
+def lockout_text(user_id: int, now: float | None = None) -> str | None:
+    """A message if an admin has locked this user out of pulling/claiming, else None."""
+    now = time.time() if now is None else now
+    until = store.locked_until(user_id)
+    if until > now:
+        return f"🚫 You're locked out of pulling and claiming until <t:{int(until)}:T> (<t:{int(until)}:R>)."
+    return None
 
 
 async def fetch_user(client: discord.Client, user_id: int) -> discord.User:
@@ -93,9 +154,7 @@ def pull_embed(drop, now: float | None = None, new_copy: bool = False) -> discor
     elif status == "pending":
         lines.append(f"🏴‍☠️ **Up for grabs!** Anyone can claim her. She leaves <t:{expires}:R>.")
     elif status == "claimed":
-        who = drop["claimed_by"]
-        verb = "✅ Claimed" if who == puller else "🏴‍☠️ Sniped"
-        lines.append(f"{verb} by <@{who}> · ID `{drop['pull_id']}`" + (" · ✨ **NEW!**" if new_copy else ""))
+        lines.append(claimed_line(drop, new_copy))
     else:
         lines.append("💨 Nobody claimed her, so she wandered off.")
 
@@ -103,7 +162,8 @@ def pull_embed(drop, now: float | None = None, new_copy: bool = False) -> discor
     embed = discord.Embed(title=card_title(card, drop["modifier"]), description="\n".join(lines), color=color)
     embed.set_image(url=f"attachment://{card.file}")
     embed.add_field(name="Pity", value=pity_line(json.loads(drop["pity_json"])))
-    embed.add_field(name="Next pull", value=f"<t:{int(drop['created_at'] + config.COOLDOWN_SECONDS)}:R>")
+    next_at = drop["next_at"] or drop["created_at"] + config.COOLDOWN_SECONDS
+    embed.add_field(name="Next pull", value=f"<t:{int(next_at)}:R>")
     embed.set_footer(text=f"{config.name(config.TRIGGER_PULL)} to pull · {config.name(config.TRIGGER_COLLECTION)} to view your collection")
     return embed
 
@@ -131,11 +191,15 @@ class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tdc:clai
 
     async def callback(self, interaction: discord.Interaction):
         now = time.time()
+        if locked := lockout_text(interaction.user.id, now):
+            await interaction.response.send_message(locked, ephemeral=True)
+            return
         result = store.claim_drop(self.pull_id, interaction.user.id, now)
         drop = store.get_drop(self.pull_id)
         if result == "ok":
-            new = store.count_copies(interaction.user.id, drop["card_id"]) == 1
+            new = not drop["intercepted"] and store.count_copies(interaction.user.id, drop["card_id"]) == 1
             await interaction.response.edit_message(embed=pull_embed(drop, now, new_copy=new), view=None)
+            await announce_bonuses(interaction, interaction.user.id)
         elif result == "expired":
             await interaction.response.edit_message(embed=pull_embed(drop, now), view=None)
         elif result == "reserved":
@@ -193,7 +257,7 @@ def tenpull_payload(batch_id: str, slot: int | None = None, now: float | None = 
         c = CARDS_BY_ID[d["card_id"]]
         mark = "▶" if d["slot"] == slot else "▫"
         if d["status"] == "claimed":
-            status = f"✅ <@{d['claimed_by']}>"
+            status = f"🐴 intercepted" if d["intercepted"] else f"✅ <@{d['claimed_by']}>"
         elif d["status"] == "expired" or now >= d["expires_at"]:
             status = "💨 gone"
         else:
@@ -209,11 +273,12 @@ def tenpull_payload(batch_id: str, slot: int | None = None, now: float | None = 
                           color=GRAY if gone else card_color(card, shown["modifier"]))
     embed.set_image(url=f"attachment://{card.file}")
     if shown["status"] == "claimed":
-        embed.add_field(name="This card", value=f"✅ Claimed by <@{shown['claimed_by']}> · `{shown['pull_id']}`")
+        embed.add_field(name="This card", value=claimed_line(shown))
     elif gone:
         embed.add_field(name="This card", value="💨 Nobody claimed her")
     embed.add_field(name="Pity", value=pity_line(json.loads(batch["pity_json"])))
-    embed.add_field(name="Next 10-pull", value=f"<t:{int(batch['created_at'] + config.TENPULL_COOLDOWN_SECONDS)}:R>")
+    next_ten = batch["next_at"] or batch["created_at"] + config.TENPULL_COOLDOWN_SECONDS
+    embed.add_field(name="Next 10-pull", value=f"<t:{int(next_ten)}:R>")
     embed.set_footer(text="Pick a card from the menu, then press Claim · one card per person")
 
     options = []
@@ -272,11 +337,16 @@ class TenPullClaimButton(discord.ui.DynamicItem[discord.ui.Button],
             return
         drop = drops[self.slot]
         now = time.time()
+        if locked := lockout_text(interaction.user.id, now):
+            await interaction.response.send_message(locked, ephemeral=True)
+            return
         result = store.claim_drop(drop["pull_id"], interaction.user.id, now)
         if result in ("ok", "expired"):
             store.set_shown_slot(self.batch_id, self.slot)
             embed, file, view = tenpull_payload(self.batch_id, self.slot, now)
             await interaction.response.edit_message(embed=embed, attachments=[file], view=view)
+            if result == "ok":
+                await announce_bonuses(interaction, interaction.user.id)
         elif result == "reserved":
             await interaction.response.send_message(
                 f"🔒 <@{drop['puller_id']}> gets first pick. You can claim one once they do, "
@@ -300,7 +370,8 @@ def collection_payload(owner: discord.abc.User, viewer_id: int, page: int = 0, s
     rows = _sorted_owned(owner.id)
     if not rows:
         return notice(f"**{owner.display_name}** doesn't have any Tap Dance Cities yet. "
-                      f"Type `{config.name(config.TRIGGER_PULL)}` to pull one!"), None, None
+                      f"Type `{config.name(config.TRIGGER_PULL)}` to pull one!\n"
+                      f"{carats(store.get_carats(owner.id))}"), None, None
 
     index = next((i for i, r in enumerate(rows) if r["uid"] == selected_uid), None)
     pages = math.ceil(len(rows) / PAGE_SIZE)
@@ -309,20 +380,28 @@ def collection_payload(owner: discord.abc.User, viewer_id: int, page: int = 0, s
     selected = rows[index] if index is not None else chunk[0]
     card = CARDS_BY_ID[selected["card_id"]]
 
-    by_rarity = {}
-    for r in rows:
-        rarity = CARDS_BY_ID[r["card_id"]].rarity
-        by_rarity[rarity] = by_rarity.get(rarity, 0) + 1
-    summary = " · ".join(f"{gacha.RARITY_INFO[k]['emoji']} {by_rarity[k]}"
-                         for k in reversed(list(gacha.RANK)) if k in by_rarity)
+    unique = {r["card_id"] for r in rows}
+    progress = []
+    for k in reversed(list(gacha.RANK)):
+        have = sum(1 for c in CARDS[k] if c.id in unique)
+        done = " ✅" if have == len(CARDS[k]) else ""
+        progress.append(f"{gacha.RARITY_INFO[k]['emoji']} {k} **{have}/{len(CARDS[k])}**{done}")
+    progress.append(f"📖 All **{len(unique)}/{len(CARDS_BY_ID)}**")
 
     embed = discord.Embed(title=card_title(card, selected["modifier"]), color=card_color(card, selected["modifier"]),
-                          description=f"**{len(rows)}** owned · {summary}")
-    embed.set_author(name=f"{owner.display_name}'s Tap Dance Cities", icon_url=owner.display_avatar.url)
+                          description=(f"{carats(store.get_carats(owner.id))} · **{len(rows)}** cards owned\n"
+                                       + " · ".join(progress)))
+    castle = " 🏰" if store.get_effect(owner.id, "castle") else ""
+    embed.set_author(name=f"{owner.display_name}'s Tap Dance Cities{castle}", icon_url=owner.display_avatar.url)
     embed.set_image(url=f"attachment://{card.file}")
+    if selected["nickname"]:
+        embed.description = f"🏷️ **“{selected['nickname']}”**\n" + embed.description
     embed.add_field(name="Card ID", value=f"`{selected['uid']}`")
     embed.add_field(name="Obtained", value=f"<t:{int(selected['obtained_at'])}:D>")
     embed.add_field(name="Copies", value=f"×{store.count_copies(owner.id, card.id)}")
+    active = active_effects_text(owner.id)
+    if active:
+        embed.add_field(name="Active boosts", value=active, inline=False)
     footer = f"{config.name(config.TRIGGER_TRADE)} {selected['uid']} @user to give this one away"
     if pages > 1:
         footer = f"Page {page + 1}/{pages} · " + footer
@@ -330,7 +409,7 @@ def collection_payload(owner: discord.abc.User, viewer_id: int, page: int = 0, s
 
     options = [
         discord.SelectOption(
-            label=CARDS_BY_ID[r["card_id"]].name[:100],
+            label=(f"“{r['nickname']}” " if r["nickname"] else "") + CARDS_BY_ID[r["card_id"]].name[:80],
             value=r["uid"],
             description=f"{CARDS_BY_ID[r['card_id']].rarity}{mod_label(r['modifier'])} · {r['uid']}",
             emoji=gacha.RARITY_INFO[CARDS_BY_ID[r["card_id"]].rarity]["emoji"],
@@ -451,11 +530,90 @@ class TradeButton(discord.ui.DynamicItem[discord.ui.Button],
         trade = store.get_trade(self.trade_id)
         if result in ("ok", "expired", "void"):
             await interaction.response.edit_message(embed=trade_embed(trade), view=None)
+            if result == "ok" and trade["status"] == "accepted":
+                await announce_bonuses(interaction, trade["to_id"])
         elif result == "not_yours":
             who = "the sender" if self.action == "cancel" else f"<@{trade['to_id']}>"
             await interaction.response.send_message(f"Only {who} can do that.", ephemeral=True)
         else:
             await interaction.response.send_message("This offer is already closed.", ephemeral=True)
+
+
+# --- Recycling ------------------------------------------------------------------------------
+
+def recycle_payload(owned, now: float | None = None):
+    """Confirm screen for recycling one owned copy. Returns (embed, file, view)."""
+    now = time.time() if now is None else now
+    card = CARDS_BY_ID[owned["card_id"]]
+    college = effects.recycle_multiplier(owned["owner_id"], now)
+    value = round(gacha.recycle_value(card, owned["modifier"]) * college)
+    expires = int(now + config.RECYCLE_CONFIRM_SECONDS)
+    copies = store.count_copies(owned["owner_id"], card.id)
+    warn = ("\n⚠️ **This is your only copy**, so it will leave your collection count."
+            if copies == 1 else f"\nYou have ×{copies}, so you'll keep ×{copies - 1}.")
+    mult = config.RECYCLE_FINISH_MULTIPLIER.get(owned["modifier"])
+    breakdown = (f"{config.RECYCLE_VALUES.get(card.rarity, 0)} ({card.rarity}) × {mult:g} "
+                 f"({gacha.MODIFIERS[owned['modifier']]['label']})" if mult else f"{card.rarity} value")
+    if college > 1:
+        breakdown += f" × {college:g} (🎓 Tap's College Funding)"
+    embed = discord.Embed(
+        title=f"♻️ Recycle {card_title(card, owned['modifier'])}?",
+        color=card_color(card, owned["modifier"]),
+        description=(f"`{owned['uid']}` will be **destroyed forever** for {carats(value)}.\n"
+                     f"-# {breakdown}{warn}\n\nConfirm <t:{expires}:R>, or it'll cancel itself."),
+    )
+    embed.set_thumbnail(url=f"attachment://{card.file}")
+    view = discord.ui.View(timeout=None)
+    view.add_item(RecycleButton("confirm", owned["uid"], owned["owner_id"], expires))
+    view.add_item(RecycleButton("cancel", owned["uid"], owned["owner_id"], expires))
+    return embed, card_file(card), view
+
+
+class RecycleButton(discord.ui.DynamicItem[discord.ui.Button],
+                    template=r"tdc:rec:(?P<action>confirm|cancel):(?P<uid>TDC-[A-Z0-9]{4}):(?P<owner>\d+):(?P<exp>\d+)"):
+    def __init__(self, action: str, uid: str, owner_id: int, expires: int):
+        confirm = action == "confirm"
+        super().__init__(discord.ui.Button(
+            label="Recycle" if confirm else "Keep it", emoji="♻️" if confirm else "✋",
+            style=discord.ButtonStyle.danger if confirm else discord.ButtonStyle.secondary,
+            custom_id=f"tdc:rec:{action}:{uid}:{owner_id}:{expires}"))
+        self.action, self.uid, self.owner_id, self.expires = action, uid, owner_id, expires
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["action"], match["uid"], int(match["owner"]), int(match["exp"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("This isn't your card to recycle.", ephemeral=True)
+            return
+        embed = interaction.message.embeds[0] if interaction.message and interaction.message.embeds else notice("")
+        now = time.time()
+        if self.action == "cancel" or now > self.expires:
+            embed.description = ("✋ Kept it. Nothing was recycled." if self.action == "cancel"
+                                 else "⌛ Timed out. Nothing was recycled.")
+            embed.color = GRAY
+            await interaction.response.edit_message(embed=embed, view=None)
+            return
+        owned = store.get_owned(self.uid)
+        if owned is None or owned["owner_id"] != self.owner_id:
+            embed.description, embed.color = f"`{self.uid}` isn't in your collection anymore.", GRAY
+            await interaction.response.edit_message(embed=embed, view=None)
+            return
+        value = round(gacha.recycle_value(CARDS_BY_ID[owned["card_id"]], owned["modifier"])
+                      * effects.recycle_multiplier(self.owner_id, now))
+        result, balance = store.recycle(self.uid, self.owner_id, value, now)
+        if result == "in_trade":
+            await interaction.response.send_message(
+                f"`{self.uid}` is in a pending trade. Cancel the trade first.", ephemeral=True)
+            return
+        if result != "ok":
+            embed.description, embed.color = f"`{self.uid}` isn't in your collection anymore.", GRAY
+            await interaction.response.edit_message(embed=embed, view=None)
+            return
+        embed.title = embed.title.replace("♻️ Recycle", "♻️ Recycled").rstrip("?")
+        embed.description = f"`{self.uid}` is gone. **+{value:,}** {config.CARAT_EMOJI}\nBalance: {carats(balance)}"
+        await interaction.response.edit_message(embed=embed, view=None)
 
 
 # --- Banners ------------------------------------------------------------------------------
@@ -539,9 +697,11 @@ LB_SIZE = 10
 
 def leaderboard_payload(board: str, guild_id: int | None, viewer_id: int):
     rows = leaderboard.rank(board, guild_id)
-    lines = [f"{MEDALS.get(place, f'`#{place}`')} <@{uid}> · {text}" for place, uid, text in rows[:LB_SIZE]]
+    castles = store.users_with_effect("castle", time.time())
+    badge = lambda uid: " 🏰" if uid in castles else ""  # noqa: E731
+    lines = [f"{MEDALS.get(place, f'`#{place}`')} <@{uid}>{badge(uid)} · {text}" for place, uid, text in rows[:LB_SIZE]]
     if not lines:
-        lines = ["Nobody here owns any cards yet."]
+        lines = ["Nobody here has any Carats yet." if board == "carats" else "Nobody here owns any cards yet."]
     mine = next((r for r in rows if r[1] == viewer_id), None)
     if mine and mine not in rows[:LB_SIZE]:
         lines += ["", f"You: `#{mine[0]}` · {mine[2]}"]
@@ -557,7 +717,7 @@ def leaderboard_payload(board: str, guild_id: int | None, viewer_id: int):
 
 
 class LeaderboardButton(discord.ui.DynamicItem[discord.ui.Button],
-                        template=r"tdc:lb:(?P<board>completion|ssr|ur):(?P<guild>\d+)"):
+                        template=r"tdc:lb:(?P<board>[a-z]+):(?P<guild>\d+)"):
     def __init__(self, board: str, guild_id: int, label: str = "·", current: bool = False):
         super().__init__(discord.ui.Button(
             label=label, custom_id=f"tdc:lb:{board}:{guild_id}", disabled=current,
@@ -569,10 +729,13 @@ class LeaderboardButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(match["board"], int(match["guild"]))
 
     async def callback(self, interaction: discord.Interaction):
+        if self.board not in leaderboard.BOARDS:
+            self.board = "completion"
         embed, view = leaderboard_payload(self.board, self.guild_id or None, interaction.user.id)
         await interaction.response.edit_message(embed=embed, view=view)
 
 
 
 DYNAMIC_ITEMS = (ClaimButton, PassButton, CollectionSelect, PageButton, TradeButton,
-                 TenPullSelect, TenPullClaimButton, BannerButton, LeaderboardButton)
+                 TenPullSelect, TenPullClaimButton, BannerButton, LeaderboardButton,
+                 RecycleButton)

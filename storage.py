@@ -6,6 +6,7 @@ so a card can't be claimed or traded twice.
 """
 import json
 import secrets
+import time
 import sqlite3
 from pathlib import Path
 
@@ -14,6 +15,42 @@ ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ID_PREFIX = "TDC-"
 
 SCHEMA = """
+-- Shop boosts and debuffs. Time-limited rows have until > 0; charge rows have until = 0 and are
+-- deleted when their charges run out; permanent rows (like the castle) have until = 0, charges = 0.
+CREATE TABLE IF NOT EXISTS effects (
+    user_id  INTEGER NOT NULL,
+    kind     TEXT    NOT NULL,
+    until    REAL    NOT NULL DEFAULT 0,
+    charges  INTEGER NOT NULL DEFAULT 0,
+    other_id INTEGER,              -- who bought it (ransomware/DDoS/trojan)
+    PRIMARY KEY (user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS guild_effects (
+    guild_id INTEGER NOT NULL,
+    kind     TEXT    NOT NULL,
+    until    REAL    NOT NULL,
+    PRIMARY KEY (guild_id, kind)
+);
+CREATE TABLE IF NOT EXISTS daily_shop (
+    day      TEXT    NOT NULL,
+    slot     INTEGER NOT NULL,
+    item     TEXT    NOT NULL,
+    discount INTEGER NOT NULL DEFAULT 0,   -- percent off
+    PRIMARY KEY (day, slot)
+);
+CREATE TABLE IF NOT EXISTS shop_buys (
+    user_id INTEGER NOT NULL,
+    day     TEXT    NOT NULL,
+    slot    INTEGER NOT NULL,
+    PRIMARY KEY (user_id, day, slot)
+);
+-- One-time payouts (completion bonuses).
+CREATE TABLE IF NOT EXISTS rewards (
+    user_id INTEGER NOT NULL,
+    key     TEXT    NOT NULL,
+    at      REAL    NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
 CREATE TABLE IF NOT EXISTS users (
     user_id     INTEGER PRIMARY KEY,
     last_pull   REAL    NOT NULL DEFAULT 0,
@@ -112,11 +149,21 @@ class Store:
         self._add_column("users", "remind_channel_id", "INTEGER")                 # where to ping
         self._add_column("users", "tenpull_reminded", "INTEGER NOT NULL DEFAULT 0")  # pinged this cycle?
         self._add_column("users", "banner_slot", "TEXT")          # chosen banner slot, or NULL
+        self._add_column("users", "carats", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("users", "locked_until", "REAL NOT NULL DEFAULT 0")  # admin lockout
         self._add_column("drops", "modifier", "TEXT")             # shiny/gold/silver/copper or NULL
         self._add_column("drops", "banner_result", "TEXT")        # won/lost the 50/50, or NULL
         self._add_column("owned", "modifier", "TEXT")
         self._add_column("drops", "batch_id", "TEXT")
         self._add_column("drops", "slot", "INTEGER")
+        self._add_column("drops", "next_at", "REAL")              # when the puller's next pull is ready
+        self._add_column("drops", "used_items", "TEXT")           # shop items that affected this pull
+        self._add_column("drops", "reward", "INTEGER")            # carats the claimer got
+        self._add_column("drops", "intercepted", "INTEGER NOT NULL DEFAULT 0")  # stolen by a trojan
+        self._add_column("tenpulls", "next_at", "REAL")
+        self._add_column("owned", "nickname", "TEXT")
+        self._add_column("users", "daily_day", "TEXT")            # last tapdaily (Pacific date)
+        self._add_column("users", "daily_streak", "INTEGER NOT NULL DEFAULT 0")
         self.conn.execute("CREATE INDEX IF NOT EXISTS drops_batch ON drops (batch_id)")
         self.conn.commit()
         self._migrate_v1_collection()
@@ -131,6 +178,11 @@ class Store:
         cols = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
         if column not in cols:
             self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+    # Set by core.py: card_id -> rarity, used for claim rewards and the trojan.
+    rarity_of = None
+    trojan_rarities = ("SSR", "UR")
+    claim_reward = staticmethod(lambda rarity, snipe: 0)
 
     def _new_uid(self) -> str:
         while True:
@@ -176,15 +228,19 @@ class Store:
 
     def create_drop(self, user_id: int, card_id: str, pity: dict[str, int], forced_by: str | None,
                     now: float, exclusive_for: float, expire_after: float,
-                    modifier: str | None = None, banner_result: str | None = None) -> sqlite3.Row:
-        """Record a pull: starts the cooldown, saves pity, and creates an unclaimed drop."""
+                    modifier: str | None = None, banner_result: str | None = None,
+                    touch_cooldown: bool = True, next_at: float | None = None,
+                    used_items: str | None = None) -> sqlite3.Row:
+        """Record a pull: starts the cooldown (unless it's a ticket pull), saves pity,
+        and creates an unclaimed drop."""
         uid = self._new_uid()
         with self.conn:
             self.conn.execute(
                 """INSERT INTO users (user_id, last_pull, total_pulls) VALUES (?, ?, 1)
                    ON CONFLICT(user_id) DO UPDATE SET
-                       last_pull = excluded.last_pull, total_pulls = total_pulls + 1""",
-                (user_id, now),
+                       last_pull = CASE WHEN ? THEN excluded.last_pull ELSE last_pull END,
+                       total_pulls = total_pulls + 1""",
+                (user_id, now if touch_cooldown else 0, int(touch_cooldown)),
             )
             self.conn.executemany(
                 """INSERT INTO pity (user_id, rarity, count) VALUES (?, ?, ?)
@@ -193,10 +249,10 @@ class Store:
             )
             self.conn.execute(
                 """INSERT INTO drops (pull_id, puller_id, card_id, created_at, open_at, expires_at,
-                       status, forced_by, pity_json, modifier, banner_result)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
+                       status, forced_by, pity_json, modifier, banner_result, next_at, used_items)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)""",
                 (uid, user_id, card_id, now, now + exclusive_for, now + expire_after,
-                 forced_by, json.dumps(pity), modifier, banner_result),
+                 forced_by, json.dumps(pity), modifier, banner_result, next_at, used_items),
             )
         return self.get_drop(uid)
 
@@ -205,10 +261,11 @@ class Store:
         return (row["last_tenpull"] if row else 0) + cooldown
 
     def create_tenpull(self, user_id: int, rolls: list[tuple], pity: dict[str, int],
-                       now: float, exclusive_for: float, expire_after: float, shown_slot: int = 0) -> str:
-        """rolls: [(card_id, forced_by, modifier, banner_result), ...] (the last two are optional).
-        Starts the 10-pull cooldown and returns the batch id."""
-        rolls = [tuple(r) + (None,) * (4 - len(r)) for r in rolls]
+                       now: float, exclusive_for: float, expire_after: float, shown_slot: int = 0,
+                       touch_cooldown: bool = True, next_at: float | None = None) -> str:
+        """rolls: [(card_id, forced_by, modifier, banner_result, used_items), ...] (the last three
+        are optional). Starts the 10-pull cooldown (unless it's a ticket) and returns the batch id."""
+        rolls = [tuple(r) + (None,) * (5 - len(r)) for r in rolls]
         while True:
             batch_id = "".join(secrets.choice(ID_ALPHABET) for _ in range(6))
             if not self._one("SELECT 1 FROM tenpulls WHERE batch_id = ?", batch_id):
@@ -223,9 +280,10 @@ class Store:
             self.conn.execute(
                 """INSERT INTO users (user_id, last_tenpull, total_pulls) VALUES (?, ?, ?)
                    ON CONFLICT(user_id) DO UPDATE SET
-                       last_tenpull = excluded.last_tenpull, total_pulls = total_pulls + excluded.total_pulls,
-                       tenpull_reminded = 0""",
-                (user_id, now, len(rolls)),
+                       last_tenpull = CASE WHEN ? THEN excluded.last_tenpull ELSE last_tenpull END,
+                       total_pulls = total_pulls + excluded.total_pulls,
+                       tenpull_reminded = CASE WHEN ? THEN 0 ELSE tenpull_reminded END""",
+                (user_id, now if touch_cooldown else 0, len(rolls), int(touch_cooldown), int(touch_cooldown)),
             )
             self.conn.executemany(
                 """INSERT INTO pity (user_id, rarity, count) VALUES (?, ?, ?)
@@ -233,16 +291,16 @@ class Store:
                 [(user_id, tier, n) for tier, n in pity.items()],
             )
             self.conn.execute(
-                "INSERT INTO tenpulls (batch_id, puller_id, created_at, pity_json, shown_slot) VALUES (?, ?, ?, ?, ?)",
-                (batch_id, user_id, now, json.dumps(pity), shown_slot),
+                "INSERT INTO tenpulls (batch_id, puller_id, created_at, pity_json, shown_slot, next_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (batch_id, user_id, now, json.dumps(pity), shown_slot, next_at),
             )
             self.conn.executemany(
                 """INSERT INTO drops (pull_id, puller_id, card_id, created_at, open_at, expires_at,
-                       status, forced_by, batch_id, slot, modifier, banner_result)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
+                       status, forced_by, batch_id, slot, modifier, banner_result, used_items)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)""",
                 [(uid, user_id, card_id, now, now + exclusive_for, now + expire_after, forced, batch_id, i,
-                  modifier, result)
-                 for i, (uid, (card_id, forced, modifier, result)) in enumerate(zip(uids, rolls))],
+                  modifier, result, used)
+                 for i, (uid, (card_id, forced, modifier, result, used)) in enumerate(zip(uids, rolls))],
             )
         return batch_id
 
@@ -272,15 +330,20 @@ class Store:
         with self.conn:
             self.conn.execute("UPDATE users SET remind_channel_id = ? WHERE user_id = ?", (channel_id, user_id))
 
-    def due_reminders(self, now: float, cooldown: float) -> list[sqlite3.Row]:
-        """Users whose 10-pull just became ready and who want a ping. Marks them as pinged."""
+    def due_reminders(self, now: float, cooldown, min_cooldown: float = 0) -> list[sqlite3.Row]:
+        """Users whose 10-pull just became ready and who want a ping. Marks them as pinged.
+        cooldown: seconds, or a function user_id -> seconds (for shop boosts); min_cooldown is
+        the shortest it can be, used to pre-filter."""
+        fixed = not callable(cooldown)
         with self.conn:
             rows = self.conn.execute(
-                """SELECT user_id, remind_channel_id FROM users
+                """SELECT user_id, remind_channel_id, last_tenpull FROM users
                    WHERE remind_tenpull = 1 AND tenpull_reminded = 0 AND remind_channel_id IS NOT NULL
                      AND last_tenpull > 0 AND last_tenpull + ? <= ?""",
-                (cooldown, now),
+                (cooldown if fixed else min_cooldown, now),
             ).fetchall()
+            if not fixed:
+                rows = [r for r in rows if r["last_tenpull"] + cooldown(r["user_id"]) <= now]
             self.conn.executemany("UPDATE users SET tenpull_reminded = 1 WHERE user_id = ?",
                                   [(r["user_id"],) for r in rows])
         return rows
@@ -325,15 +388,27 @@ class Store:
         batch = drop["batch_id"]
         if batch and self._one("SELECT 1 FROM drops WHERE batch_id = ? AND claimed_by = ?", batch, user_id):
             return "one_each"
+        rarity = self.rarity_of(drop["card_id"]) if self.rarity_of else None
+        owner, intercepted, reward = user_id, 0, 0
+        trojan = self.get_effect(user_id, "trojan", now)
+        if trojan and rarity in self.trojan_rarities and trojan["other_id"]:
+            owner, intercepted = trojan["other_id"], 1  # Air Shakur's Trojan: the card goes to the buyer
+        elif rarity:
+            reward = self.claim_reward(rarity, user_id != drop["puller_id"])
         with self.conn:
             self.conn.execute(
-                "UPDATE drops SET status = 'claimed', claimed_by = ? WHERE pull_id = ? AND status = 'pending'",
-                (user_id, pull_id),
+                """UPDATE drops SET status = 'claimed', claimed_by = ?, reward = ?, intercepted = ?
+                   WHERE pull_id = ? AND status = 'pending'""",
+                (user_id, reward, intercepted, pull_id),
             )
             self.conn.execute(
                 "INSERT INTO owned (uid, card_id, owner_id, obtained_at, modifier) VALUES (?, ?, ?, ?, ?)",
-                (pull_id, drop["card_id"], user_id, now, drop["modifier"]),
+                (pull_id, drop["card_id"], owner, now, drop["modifier"]),
             )
+            if intercepted:
+                self.conn.execute("DELETE FROM effects WHERE user_id = ? AND kind = 'trojan'", (user_id,))
+            if reward:
+                self._add_carats_nocommit(user_id, reward)
             if batch and user_id == drop["puller_id"]:
                 # The puller has made their pick: the rest open up to everyone right away.
                 self.conn.execute(
@@ -383,6 +458,251 @@ class Store:
     def count_copies(self, user_id: int, card_id: str) -> int:
         return self._one("SELECT COUNT(*) AS n FROM owned WHERE owner_id = ? AND card_id = ?",
                          user_id, card_id)["n"]
+
+    # --- carats / recycling -------------------------------------------------------------
+
+    def get_carats(self, user_id: int) -> int:
+        row = self._one("SELECT carats FROM users WHERE user_id = ?", user_id)
+        return row["carats"] if row else 0
+
+    def add_carats(self, user_id: int, amount: int) -> int:
+        """Add (or, with a negative amount, take away) carats. Never goes below 0. Returns the balance."""
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO users (user_id, carats) VALUES (?, MAX(0, ?))
+                   ON CONFLICT(user_id) DO UPDATE SET carats = MAX(0, carats + ?)""",
+                (user_id, amount, amount),
+            )
+        return self.get_carats(user_id)
+
+    def _add_carats_nocommit(self, user_id: int, amount: int):
+        self.conn.execute(
+            """INSERT INTO users (user_id, carats) VALUES (?, MAX(0, ?))
+               ON CONFLICT(user_id) DO UPDATE SET carats = MAX(0, carats + ?)""",
+            (user_id, amount, amount),
+        )
+
+    def spend_carats(self, user_id: int, amount: int) -> bool:
+        """Take `amount` if they can afford it. Returns False (and changes nothing) if not."""
+        with self.conn:
+            cur = self.conn.execute("UPDATE users SET carats = carats - ? WHERE user_id = ? AND carats >= ?",
+                                    (amount, user_id, amount))
+        return amount <= 0 or cur.rowcount == 1
+
+    def transfer_carats(self, from_id: int, to_id: int, amount: int) -> bool:
+        with self.conn:
+            cur = self.conn.execute("UPDATE users SET carats = carats - ? WHERE user_id = ? AND carats >= ?",
+                                    (amount, from_id, amount))
+            if cur.rowcount != 1:
+                return False
+            self._add_carats_nocommit(to_id, amount)
+        return True
+
+    def in_pending_trade(self, uid: str, now: float) -> bool:
+        return bool(self._one("SELECT 1 FROM trades WHERE uid = ? AND status = 'pending' AND expires_at > ?",
+                              uid, now))
+
+    def recycle(self, uid: str, owner_id: int, value: int, now: float) -> tuple[str, int]:
+        """Destroy an owned card for carats. Returns ('ok' | 'not_owner' | 'in_trade', balance)."""
+        card = self.get_owned(uid)
+        if card is None or card["owner_id"] != owner_id:
+            return "not_owner", self.get_carats(owner_id)
+        if self.in_pending_trade(uid, now):
+            return "in_trade", self.get_carats(owner_id)
+        with self.conn:
+            self.conn.execute("DELETE FROM owned WHERE uid = ? AND owner_id = ?", (uid, owner_id))
+            self.conn.execute(
+                """INSERT INTO users (user_id, carats) VALUES (?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET carats = carats + excluded.carats""",
+                (owner_id, value),
+            )
+        return "ok", self.get_carats(owner_id)
+
+    # --- effects (shop boosts/debuffs) ------------------------------------------------------
+
+    def get_effect(self, user_id: int, kind: str, now: float | None = None) -> sqlite3.Row | None:
+        now = time.time() if now is None else now
+        return self._one("SELECT * FROM effects WHERE user_id = ? AND kind = ? AND (until = 0 OR until > ?)",
+                         user_id, kind, now)
+
+    def effects_of(self, user_id: int, now: float) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM effects WHERE user_id = ? AND (until = 0 OR until > ?)",
+                                 (user_id, now)).fetchall()
+
+    def add_effect(self, user_id: int, kind: str, now: float, *, duration: float = 0, until: float = 0,
+                   charges: int = 0, other_id: int | None = None):
+        """duration extends a running timer; until sets an absolute end; charges stack."""
+        cur = self.get_effect(user_id, kind, now)
+        if duration:
+            until = max(now, cur["until"] if cur and cur["until"] else now) + duration
+        if cur and charges:
+            charges += cur["charges"]
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO effects (user_id, kind, until, charges, other_id) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(user_id, kind) DO UPDATE SET until = excluded.until,
+                       charges = excluded.charges, other_id = excluded.other_id""",
+                (user_id, kind, until, charges, other_id),
+            )
+
+    def use_charge(self, user_id: int, kind: str) -> bool:
+        """Spend one charge. Returns False if there was none."""
+        row = self._one("SELECT charges FROM effects WHERE user_id = ? AND kind = ? AND until = 0 AND charges > 0",
+                        user_id, kind)
+        if not row:
+            return False
+        with self.conn:
+            if row["charges"] <= 1:
+                self.conn.execute("DELETE FROM effects WHERE user_id = ? AND kind = ?", (user_id, kind))
+            else:
+                self.conn.execute("UPDATE effects SET charges = charges - 1 WHERE user_id = ? AND kind = ?",
+                                  (user_id, kind))
+        return True
+
+    def users_with_effect(self, kind: str, now: float) -> set[int]:
+        rows = self.conn.execute("SELECT user_id FROM effects WHERE kind = ? AND (until = 0 OR until > ?)",
+                                 (kind, now))
+        return {r["user_id"] for r in rows}
+
+    def guild_effect_until(self, guild_id: int | None, kind: str, now: float) -> float:
+        if not guild_id:
+            return 0
+        row = self._one("SELECT until FROM guild_effects WHERE guild_id = ? AND kind = ? AND until > ?",
+                        guild_id, kind, now)
+        return row["until"] if row else 0
+
+    def add_guild_effect(self, guild_id: int, kind: str, now: float, duration: float) -> float:
+        until = max(now, self.guild_effect_until(guild_id, kind, now)) + duration
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO guild_effects (guild_id, kind, until) VALUES (?, ?, ?)
+                   ON CONFLICT(guild_id, kind) DO UPDATE SET until = excluded.until""",
+                (guild_id, kind, until),
+            )
+        return until
+
+    # --- shop ---------------------------------------------------------------------------------
+
+    def reset_pull_cooldown(self, user_id: int):
+        with self.conn:
+            self.conn.execute("UPDATE users SET last_pull = 0 WHERE user_id = ?", (user_id,))
+
+    def reset_tenpull_cooldown(self, user_id: int):
+        with self.conn:
+            self.conn.execute("UPDATE users SET last_tenpull = 0 WHERE user_id = ?", (user_id,))
+
+    def last_pull_times(self, user_id: int) -> tuple[float, float]:
+        row = self._one("SELECT last_pull, last_tenpull FROM users WHERE user_id = ?", user_id)
+        return (row["last_pull"], row["last_tenpull"]) if row else (0, 0)
+
+    def set_pity(self, user_id: int, pity: dict[str, int]):
+        with self.conn:
+            self.conn.executemany(
+                """INSERT INTO pity (user_id, rarity, count) VALUES (?, ?, ?)
+                   ON CONFLICT(user_id, rarity) DO UPDATE SET count = excluded.count""",
+                [(user_id, tier, n) for tier, n in pity.items()],
+            )
+
+    def get_daily_shop(self, day: str) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM daily_shop WHERE day = ? ORDER BY slot", (day,)).fetchall()
+
+    def set_daily_shop(self, day: str, slots: list[tuple[str, int]]):
+        with self.conn:
+            self.conn.execute("DELETE FROM daily_shop WHERE day = ?", (day,))
+            self.conn.executemany("INSERT INTO daily_shop (day, slot, item, discount) VALUES (?, ?, ?, ?)",
+                                  [(day, i, item, pct) for i, (item, pct) in enumerate(slots)])
+
+    def bought_daily(self, user_id: int, day: str, slot: int) -> bool:
+        return bool(self._one("SELECT 1 FROM shop_buys WHERE user_id = ? AND day = ? AND slot = ?",
+                              user_id, day, slot))
+
+    def mark_bought_daily(self, user_id: int, day: str, slot: int):
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO shop_buys (user_id, day, slot) VALUES (?, ?, ?)",
+                              (user_id, day, slot))
+
+    def grant_card(self, owner_id: int, card_id: str, now: float, modifier: str | None = None,
+                   source: str | None = None) -> str:
+        """Put a card straight into someone's collection (shop rewards). Returns its card ID."""
+        uid = self._new_uid()
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO drops (pull_id, puller_id, card_id, created_at, open_at, expires_at, status,
+                       claimed_by, pity_json, modifier, used_items, reward)
+                   VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?, '{}', ?, ?, 0)""",
+                (uid, owner_id, card_id, now, now, now, owner_id, modifier, source),
+            )
+            self.conn.execute(
+                "INSERT INTO owned (uid, card_id, owner_id, obtained_at, modifier) VALUES (?, ?, ?, ?, ?)",
+                (uid, card_id, owner_id, now, modifier),
+            )
+        return uid
+
+    def set_modifier(self, uid: str, modifier: str | None):
+        with self.conn:
+            self.conn.execute("UPDATE owned SET modifier = ? WHERE uid = ?", (modifier, uid))
+
+    def set_nickname(self, uid: str, nickname: str | None):
+        with self.conn:
+            self.conn.execute("UPDATE owned SET nickname = ? WHERE uid = ?", (nickname, uid))
+
+    def copies_of(self, owner_id: int, card_id: str) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM owned WHERE owner_id = ? AND card_id = ?",
+                                 (owner_id, card_id)).fetchall()
+
+    def delete_owned(self, uids: list[str]):
+        with self.conn:
+            self.conn.executemany("DELETE FROM owned WHERE uid = ?", [(u,) for u in uids])
+
+    def claim_daily(self, user_id: int, today: str, yesterday: str) -> int | None:
+        """Record today's tapdaily. Returns the new streak, or None if already claimed today."""
+        row = self._one("SELECT daily_day, daily_streak FROM users WHERE user_id = ?", user_id)
+        if row and row["daily_day"] == today:
+            return None
+        streak = (row["daily_streak"] + 1) if row and row["daily_day"] == yesterday else 1
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO users (user_id, daily_day, daily_streak) VALUES (?, ?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET daily_day = excluded.daily_day,
+                       daily_streak = excluded.daily_streak""",
+                (user_id, today, streak),
+            )
+        return streak
+
+    def has_reward(self, user_id: int, key: str) -> bool:
+        return bool(self._one("SELECT 1 FROM rewards WHERE user_id = ? AND key = ?", user_id, key))
+
+    def give_reward(self, user_id: int, key: str, amount: int, now: float) -> bool:
+        """One-time payout. Returns False if they already got it."""
+        with self.conn:
+            cur = self.conn.execute("INSERT OR IGNORE INTO rewards (user_id, key, at) VALUES (?, ?, ?)",
+                                    (user_id, key, now))
+            if cur.rowcount != 1:
+                return False
+            self._add_carats_nocommit(user_id, amount)
+        return True
+
+    # --- admin ------------------------------------------------------------------------------
+
+    def reset_cooldowns(self, user_id: int):
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO users (user_id, last_pull, last_tenpull) VALUES (?, 0, 0)
+                   ON CONFLICT(user_id) DO UPDATE SET last_pull = 0, last_tenpull = 0""",
+                (user_id,),
+            )
+
+    def set_lockout(self, user_id: int, until: float):
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO users (user_id, locked_until) VALUES (?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET locked_until = excluded.locked_until""",
+                (user_id, until),
+            )
+
+    def locked_until(self, user_id: int) -> float:
+        row = self._one("SELECT locked_until FROM users WHERE user_id = ?", user_id)
+        return row["locked_until"] if row else 0
 
     # --- banners -------------------------------------------------------------------------
 
@@ -440,6 +760,14 @@ class Store:
             """SELECT owner_id, card_id, COUNT(*) AS n FROM owned
                WHERE owner_id IN (SELECT user_id FROM seen WHERE guild_id = ?)
                GROUP BY owner_id, card_id""", (guild_id,)).fetchall()
+
+    def carat_balances(self, guild_id: int | None) -> list[sqlite3.Row]:
+        """(user_id, carats) for everyone with carats, or only players seen in `guild_id`."""
+        if guild_id is None:
+            return self.conn.execute("SELECT user_id, carats FROM users WHERE carats > 0").fetchall()
+        return self.conn.execute(
+            """SELECT user_id, carats FROM users WHERE carats > 0
+               AND user_id IN (SELECT user_id FROM seen WHERE guild_id = ?)""", (guild_id,)).fetchall()
 
     # --- trades --------------------------------------------------------------------------
 

@@ -7,10 +7,14 @@ BOARDS = {
     "completion": "Completion",
     "ssr": "SSR copies",
     "ur": "UR copies",
+    "cards": "Total cards",
+    "carats": "Carats",
 }
 BOARD_ALIASES = {
     "completion": "completion", "complete": "completion", "comp": "completion", "c": "completion",
     "collection": "completion", "ssr": "ssr", "ssrs": "ssr", "ur": "ur", "urs": "ur",
+    "cards": "cards", "card": "cards", "total": "cards", "all": "cards",
+    "carats": "carats", "carat": "carats", "money": "carats", "rich": "carats",
 }
 
 
@@ -43,10 +47,17 @@ def completion_text(levels: tuple[int, ...]) -> str:
 def rank(board: str, guild_id: int | None) -> list[tuple[int, int, str]]:
     """[(place, user_id, text)] best first. Equal scores share a place (1, 1, 3, ...)."""
     scored = []
-    for user_id, counts in _per_user(guild_id).items():
+    if board == "carats":
+        from config import CARAT_EMOJI
+        for row in store.carat_balances(guild_id):
+            scored.append(((row["carats"],), row["user_id"], f"{CARAT_EMOJI} **{row['carats']:,}**"))
+    for user_id, counts in (_per_user(guild_id).items() if board != "carats" else ()):
         if board == "completion":
             key = completion_levels(counts)
             text = completion_text(key)
+        elif board == "cards":
+            n = sum(counts.values())
+            key, text = (n,), f"**{n:,}** card{'s' if n != 1 else ''} ({len(counts)} unique)"
         else:
             rarity = board.upper()
             n = sum(c for cid, c in counts.items() if CARDS_BY_ID[cid].rarity == rarity)

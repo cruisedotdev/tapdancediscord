@@ -11,7 +11,10 @@ Type `tapgg` to pull a random Tap Dance City card. Each user can pull once every
 | `tapreminder on` / `off` | Get pinged when your 10-pull is ready again. The ping goes to the channel where you last 10-pulled. |
 | `tapbanner` | Show today's banners (2 SSR, 1 UR) with their art and Join buttons. |
 | `tapbanner <name>` / `tapbanner cancel` | Join a banner by slot (`ssr1`, `ssr2`, `ur`), card name, initials (`sd` = Samurai Duel) or any unique part of the name. `cancel` leaves. |
-| `tapleaderboard` / `tapleader` / `taplb` `[ssr \| ur]` | Server leaderboards: completion, SSR copies, UR copies (tab buttons switch). |
+| `tapleaderboard` / `tapleader` / `taplb` `[ssr \| ur \| cards \| carats]` | Server leaderboards: completion, SSR copies, UR copies, total cards, Carats (tab buttons switch). |
+| `taprecycle` / `taprec` / `tapr` `<card ID>` | Destroy one of your copies for Carats (asks for confirmation). |
+| `tapshop` / `taps` | The Carat shop plus today's daily shop. Purchases are private. |
+| `tapdaily` / `tapd` | Free daily Carats; a streak pays more. |
 | `taprates` | Show rates, pity and claim rules |
 | `taphelp` | List the commands |
 
@@ -95,6 +98,71 @@ Each pulled copy can roll a cosmetic finish: ✨ Shiny 1%, 🥇 Gold 3%, 🥈 Si
 Per server: they rank players who've used the bot in that server. Existing players are picked up automatically from where they've pulled before.
 - **Completion:** unique cards owned. Once people complete the set they're tied, and the *next* set breaks the tie (how many cards they own a 2nd copy of, then a 3rd, …).
 - **SSR copies / UR copies:** total copies of that rarity, duplicates included.
+- **Total cards:** every copy you own.
+- **Carats:** current balance.
+
+## Carats and recycling
+Carats are the currency. Your balance shows at the top of `tapcol`, next to per-rarity completion counters (e.g. `🟣 SSR 3/8`).
+`taprecycle <card ID>` shows a confirm screen, then destroys that copy for Carats. A card in a pending trade can't be recycled.
+
+| Rarity | Carats |   | Finish | Multiplier |
+|---|---|---|---|---|
+| R | 5 | | 🥉 Copper | ×1.5 |
+| SR | 20 | | 🥈 Silver | ×2 |
+| SSR | 100 | | 🥇 Gold | ×3 |
+| UR | 500 | | ✨ Shiny | ×5 |
+
+Change these in `config.py` (`RECYCLE_VALUES`, `RECYCLE_FINISH_MULTIPLIER`).
+
+## Shop
+`tapshop` shows every item, plus a **daily shop**: 6 random slots that restock at midnight Pacific, with regular items 10–20% off and a chance of daily-only exclusives. Each daily slot can be bought once per person per day.
+Choosing an item opens a **private** panel. You pick a target there if the item needs one (a person, a card ID, or an SSR), then press Buy. Nobody sees what you bought unless the item announces itself (tickets, Spotlight, Happy Hour, Castle, Ransomware, DDoS). **Air Shakur's Trojan is completely silent.**
+
+| Item | Carats | Where | Effect |
+|---|---|---|---|
+| ☕ Coffee Break | 40 | shop | Your single-pull cooldown is ready right now. |
+| 🥤 Energy Drink | 300 | shop | Your 10-pull cooldown is ready right now. |
+| ⏱️ Fast Pass | 250 | shop | Single-pull cooldown halved for 1 hour. |
+| 🚄 Express Pass | 900 | shop | 10-pull cooldown is 30 min for 24 hours. |
+| 🎫 Pull Ticket | 60 | shop | An extra pull right now. Doesn't touch your cooldown. |
+| 🎟️ Ten Ticket | 550 | shop | An extra 10-pull right now. Doesn't touch your cooldown. |
+| 🍀 Four-Leaf Clover | 120 | shop | Your next 5 pulls get +3% SR. |
+| 🟡 SR Pity Voucher | 150 | shop | Your next pull is SR or better. |
+| 🟣 SSR Pity Voucher | 300 | shop | +15 to your SSR pity counter. |
+| 💜 SSR Ticket | 1,500 | shop | Your next pull is a guaranteed SSR. |
+| 🎌 Fate Lock | 400 | shop | Your next pull of your banner's rarity wins the 50/50. |
+| 🔍 Special Tapifying Glass | 100 | shop | Your next pull is guaranteed a finish (Copper or better). |
+| 🧴 Tap Polish | 350 | shop | Finish chances doubled for 1 hour. |
+| ⬆️ Tap Upgrade Kit | 150 / 300 / 600 | shop | Raises one copy's finish a tier: none→Copper 150 · →Silver 300 · →Gold 600. |
+| 🧬 Fusion Voucher | 100 | shop | Fuse 5 copies of one card into a random card one rarity higher. |
+| 🏷️ Nickname Tag | 50 | shop | Give one copy a custom nickname. |
+| 👜 Mystery Bag | 100 | shop | Carats, a card, a cooldown reset... or Tap Dance City steals it. |
+| 📣 Spotlight | 25 | shop | The bot shows off your best card to the channel. |
+| 🎉 Happy Hour | 2,500 | shop | EVERYONE in this server gets halved cooldowns for 15 minutes. |
+| 🦠 Air Shakur's Ransomware | 600 | shop | For 1 hour, they pay you 25 Carats every pull (×10 for a 10-pull). Broke = can't pull. |
+| 🏰 Tap Dance City's Castle | 50,000 | shop | A 🏰 next to your name on leaderboards and tapcol. Forever. |
+| 👑 UR Ticket | 7,500 | daily only | Your next pull is a guaranteed UR. |
+| 🎰 SSR Choice Voucher | 3,000 | daily only | Pick ANY SSR you want. |
+| 📦 Banner Voucher | 2,000 | daily only | Get one of today's SSR banner cards outright. |
+| 🎓 Tap's College Funding | 400 | daily only | Recycle payouts ×2 for 1 hour. |
+| 🌈 Luck Voucher | 800 | daily only | Finish chances doubled until midnight (Pacific). |
+| 📡 Air Shakur's DDoS | 500 | daily only | +2 min on all their cooldowns for 1 hour. |
+| 🐴 Air Shakur's Trojan | 10,000 | daily only | Secretly steals the next SSR or UR they claim within 4h. They are NOT told. |
+
+Prices, durations and daily-shop odds (`daily_weight`) are in `shop.py`. Tuning for the timed effects (DDoS minutes, Ransomware toll, Clover bonus) is at the bottom of `effects.py`. Active boosts show in `tapcol`, but never the Trojan.
+
+## Earning Carats
+Settings are in `config.py`.
+- **Claiming** a card: R 10 · SR 30 · SSR 100 · UR 400, and ×1.5 for snipes (`CLAIM_REWARDS`). A card stolen by a Trojan pays nothing.
+- **`tapdaily`**: 250, +50 for each day in a row, up to 700 on day 10+. Miss a day and the streak restarts. Days run on Pacific time.
+- **Completion bonuses** (one-time): every R 1,500 · every SR 2,500 · every SSR 5,000 · every UR 7,500 · the full set 15,000. Existing players get theirs the next time they claim a card.
+- **Recycling** (see above) and admin `tapcarat`.
+
+## Admin commands
+Only user IDs listed in `ADMIN_IDS` in `.env` (comma-separated) can use these. On PebbleHost, edit `.env` in the File Manager and restart.
+- `tapcoolreset @user`: makes their single pull and 10-pull ready right now.
+- `tapcarat @user <amount>`: gives Carats (a negative amount like `-200` takes them away, never below 0).
+- `taplockout @user <time>`: blocks them from pulling and claiming (their collection, trades and recycling still work). Times: `30s`, `10m`, `2h`, `1d`, `1h30m`. `taplockout @user off` lifts it early.
 
 ## Pity
 Each pity tier counts the pulls since you last got that rarity **or higher**. When the count reaches the threshold (SR 10, SSR 100, UR 500), that pull is guaranteed to be at least that rarity. If more than one tier is due at once, the highest one applies.

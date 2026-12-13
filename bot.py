@@ -13,8 +13,12 @@ from discord.ext import tasks  # noqa: E402
 
 import banners  # noqa: E402
 import config  # noqa: E402
+import effects  # noqa: E402
 import gacha  # noqa: E402
 import leaderboard  # noqa: E402
+import pulls  # noqa: E402
+import shop  # noqa: E402
+import shop_ui  # noqa: E402
 import ui  # noqa: E402
 from core import CARDS, CARDS_BY_ID, store  # noqa: E402
 from storage import normalize_uid  # noqa: E402
@@ -27,7 +31,7 @@ ALL_COMMANDS = {a for n in dir(config) if n.startswith("TRIGGER_") for a in conf
 class TapBot(discord.Client):
     async def setup_hook(self):
         # Buttons/dropdowns on old messages keep working after a restart.
-        self.add_dynamic_items(*ui.DYNAMIC_ITEMS)
+        self.add_dynamic_items(*ui.DYNAMIC_ITEMS, *shop_ui.DYNAMIC_ITEMS)
         sweep.start()
 
 
@@ -50,7 +54,11 @@ def first_mention(message: discord.Message) -> discord.abc.User | None:
 async def handle_pull(message: discord.Message):
     user = message.author
     now = time.time()
-    next_at = store.next_pull_at(user.id, config.COOLDOWN_SECONDS)
+    guild_id = message.guild.id if message.guild else None
+    if why := pulls.blocked(user.id, 1, now):
+        await message.reply(embed=ui.notice(why, 0xED4245))
+        return
+    next_at = effects.next_pull_at(user.id, guild_id, now)
     if now < next_at and user.id not in config.COOLDOWN_BYPASS_IDS:
         await message.reply(
             embed=ui.notice(f"⏳ Tap Dance City is still catching her breath.\n"
@@ -58,61 +66,29 @@ async def handle_pull(message: discord.Message):
             delete_after=config.COOLDOWN_MSG_DELETE_AFTER,
         )
         return
-
-    # No awaits between the cooldown check and saving, so a pull can't be claimed twice.
-    (card_id, forced_by, modifier, banner_result), pity = banners.roll_one(
-        store.get_pity(user.id), banners.active(user.id, now))
-    card = CARDS_BY_ID[card_id]
-    rarity = card.rarity
-    drop = store.create_drop(user.id, card.id, pity, forced_by, now,
-                             config.CLAIM_EXCLUSIVE_SECONDS, config.CLAIM_EXPIRE_SECONDS,
-                             modifier=modifier, banner_result=banner_result)
-    log.info("%s (%s) pulled %s %s [%s]%s%s%s", user, user.id, drop["pull_id"], card.id, rarity,
-             f" via {forced_by} pity" if forced_by else "", f" {modifier}" if modifier else "",
-             f" banner:{banner_result}" if banner_result else "")
-
-    sent = await message.reply(
-        content=hype_line(user, [(card.rarity, modifier)]),
-        embed=ui.pull_embed(drop, now),
-        file=ui.card_file(card),
-        view=ui.pull_view(drop, now),
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    store.set_drop_message(drop["pull_id"], sent.channel.id, sent.id)
+    # No awaits between the checks and saving, so a pull can't happen twice.
+    toll = pulls.pay_toll(user.id, 1, now)
+    drop = pulls.single(user.id, guild_id, now)
+    await pulls.post_single(message.reply, user, drop, now, toll)
 
 
 async def handle_tenpull(message: discord.Message):
     user = message.author
     now = time.time()
-    next_at = store.next_tenpull_at(user.id, config.TENPULL_COOLDOWN_SECONDS)
+    guild_id = message.guild.id if message.guild else None
+    if why := pulls.blocked(user.id, config.TENPULL_SIZE, now):
+        await message.reply(embed=ui.notice(why, 0xED4245))
+        return
+    next_at = effects.next_tenpull_at(user.id, guild_id, now)
     if now < next_at and user.id not in config.COOLDOWN_BYPASS_IDS:
         await message.reply(
             embed=ui.notice(f"⏳ Your next 10-pull is ready <t:{int(next_at)}:R> (<t:{int(next_at)}:T>).", 0x5865F2),
             delete_after=config.COOLDOWN_MSG_DELETE_AFTER,
         )
         return
-
-    pity = store.get_pity(user.id)
-    banner = banners.active(user.id, now)
-    rolls = []
-    for _ in range(config.TENPULL_SIZE):
-        roll, pity = banners.roll_one(pity, banner)
-        rolls.append(roll)
-    # Open the viewer on the best card (rarity first, then a finish).
-    mod_rank = {m["key"]: len(config.MODIFIERS) - i for i, m in enumerate(config.MODIFIERS)}
-    best = max(range(len(rolls)), key=lambda i: (gacha.RANK[CARDS_BY_ID[rolls[i][0]].rarity],
-                                                  mod_rank.get(rolls[i][2], 0)))
-    batch_id = store.create_tenpull(user.id, rolls, pity, now, config.CLAIM_EXCLUSIVE_SECONDS,
-                                    config.CLAIM_EXPIRE_SECONDS, shown_slot=best)
-    log.info("%s (%s) 10-pulled %s: %s", user, user.id, batch_id, [r[0] for r in rolls])
-
-    embed, file, view = ui.tenpull_payload(batch_id, now=now)
-    sent = await message.reply(
-        content=hype_line(user, [(CARDS_BY_ID[r[0]].rarity, r[2]) for r in rolls], ten=True),
-        embed=embed, file=file, view=view,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    store.set_batch_message(batch_id, sent.channel.id, sent.id)
+    toll = pulls.pay_toll(user.id, config.TENPULL_SIZE, now)
+    batch_id, rolls = pulls.ten(user.id, guild_id, now)
+    sent = await pulls.post_ten(message.reply, user, batch_id, rolls, now, toll)
     store.set_remind_channel(user.id, sent.channel.id)  # reminders ping where you last 10-pulled
 
 
@@ -130,19 +106,9 @@ async def handle_reminder(message: discord.Message, words: list[str]):
         text = (f"🔔 10-pull reminders are **on**. Your 10-pull is ready right now, so type `{config.name(config.TRIGGER_TENPULL)}`! "
                 f"After that, I'll ping you here when the next one is ready.")
     else:
-        next_at = int(store.next_tenpull_at(user.id, config.TENPULL_COOLDOWN_SECONDS))
+        next_at = int(effects.next_tenpull_at(user.id, message.guild.id if message.guild else None))
         text = f"🔔 10-pull reminders are **on**. I'll ping you in this channel <t:{next_at}:R>."
     await message.reply(embed=ui.notice(text, 0x5865F2))
-
-
-def hype_line(user, pulled: list[tuple[str, str | None]], ten: bool = False) -> str | None:
-    """Big shout-out text above the embed for URs and Shiny finishes."""
-    who = f"{user.mention}'s 10-pull has" if ten else f"{user.mention} PULLED"
-    if any(rarity == "UR" for rarity, _ in pulled):
-        return f"👑 **{who} A UR!!** 👑"
-    if any(mod == "shiny" for _, mod in pulled):
-        return f"✨ **{who} A SHINY!!** ✨"
-    return None
 
 
 async def handle_banner(message: discord.Message, words: list[str]):
@@ -209,6 +175,144 @@ async def handle_trade(message: discord.Message, words: list[str]):
     log.info("%s offered %s to %s (trade %s)", message.author, uid, target, trade["trade_id"])
 
 
+async def handle_recycle(message: discord.Message, words: list[str]):
+    name = config.name(config.TRIGGER_RECYCLE)
+    uid = next((u for u in map(normalize_uid, words[1:]) if u), None)
+    if uid is None:
+        values = " · ".join(f"{r} {v}" for r, v in config.RECYCLE_VALUES.items())
+        finishes = " · ".join(f"{gacha.MODIFIERS[k]['emoji']} ×{m:g}" for k, m in config.RECYCLE_FINISH_MULTIPLIER.items())
+        await message.reply(embed=ui.notice(
+            f"Usage: `{name} <card ID>`, e.g. `{name} TDC-7F3K`. Destroys that copy for Carats.\n"
+            f"Values: {values} {config.CARAT_EMOJI} · finishes multiply: {finishes}"))
+        return
+    owned = store.get_owned(uid)
+    if owned is None or owned["owner_id"] != message.author.id:
+        await message.reply(embed=ui.notice(
+            f"You don't own `{uid}`. Check your card IDs with `{config.name(config.TRIGGER_COLLECTION)}`."))
+        return
+    if store.in_pending_trade(uid, time.time()):
+        await message.reply(embed=ui.notice(f"`{uid}` is in a pending trade. Cancel the trade first."))
+        return
+    embed, file, view = ui.recycle_payload(owned)
+    await message.reply(embed=embed, file=file, view=view)
+
+
+async def handle_shop(message: discord.Message):
+    embeds, view = shop_ui.shop_payload(message.author.id)
+    await message.reply(embeds=embeds, view=view)
+
+
+async def handle_daily(message: discord.Message):
+    user, now = message.author, time.time()
+    streak = store.claim_daily(user.id, banners.today(now), shop.yesterday(now))
+    reset = int(banners.next_reset(now))
+    if streak is None:
+        await message.reply(embed=ui.notice(f"📅 You already got today's Carats. Come back <t:{reset}:R>.", 0x5865F2))
+        return
+    days = min(streak, config.DAILY_STREAK_CAP)
+    amount = config.DAILY_BASE + config.DAILY_STREAK_BONUS * (days - 1)
+    balance = store.add_carats(user.id, amount)
+    nxt = config.DAILY_BASE + config.DAILY_STREAK_BONUS * (min(streak + 1, config.DAILY_STREAK_CAP) - 1)
+    await message.reply(embed=ui.notice(
+        f"📅 **+{amount:,}** {config.CARAT_EMOJI} · 🔥 {streak}-day streak\n"
+        f"Balance: {ui.carats(balance)}\n"
+        f"-# Tomorrow: {nxt:,} if you keep the streak (resets <t:{reset}:R>, miss a day and it starts over)",
+        0x3BA55D))
+
+
+# --- Admin -------------------------------------------------------------------------------
+
+DURATION_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(secs|sec|s|mins|min|m|hrs|hr|h|days|day|d)")
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_duration(text: str) -> float | None:
+    """'30s', '10m', '2h', '1d', '1h30m' -> seconds. None if it isn't a duration."""
+    text = text.lower().replace(" ", "")
+    parts = DURATION_RE.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        return None
+    return sum(float(n) * UNIT_SECONDS[u[0]] for n, u in parts)
+
+
+def fmt_duration(seconds: float) -> str:
+    out, rest = [], int(seconds)
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        if rest >= size:
+            out.append(f"{rest // size}{unit}")
+            rest %= size
+    return " ".join(out) or "0s"
+
+
+async def require_admin(message: discord.Message) -> bool:
+    if message.author.id in config.ADMIN_IDS:
+        return True
+    await message.reply(embed=ui.notice("🔒 That's an admin-only command."))
+    return False
+
+
+async def handle_coolreset(message: discord.Message, words: list[str]):
+    if not await require_admin(message):
+        return
+    target = first_mention(message)
+    if target is None:
+        await message.reply(embed=ui.notice(f"Usage: `{config.name(config.TRIGGER_COOLRESET)} @user`"))
+        return
+    store.reset_cooldowns(target.id)
+    log.info("ADMIN %s reset cooldowns for %s (%s)", message.author, target, target.id)
+    await message.reply(embed=ui.notice(f"🔄 Reset {target.mention}'s cooldowns. "
+                                        f"Their single pull and 10-pull are both ready now.", 0x3BA55D))
+
+
+async def handle_lockout(message: discord.Message, words: list[str]):
+    if not await require_admin(message):
+        return
+    name = config.name(config.TRIGGER_LOCKOUT)
+    target = first_mention(message)
+    args = [w for w in words[1:] if not MENTION_RE.fullmatch(w)]
+    arg = "".join(args).lower()
+    if target is None or not arg:
+        await message.reply(embed=ui.notice(
+            f"Usage: `{name} @user <time>` (e.g. `30s`, `10m`, `2h`, `1d`, `1h30m`) or `{name} @user off`"))
+        return
+    now = time.time()
+    if arg in ("off", "0", "unlock", "cancel", "clear"):
+        store.set_lockout(target.id, 0)
+        log.info("ADMIN %s lifted lockout on %s (%s)", message.author, target, target.id)
+        await message.reply(embed=ui.notice(f"🔓 {target.mention} can pull and claim again.", 0x3BA55D))
+        return
+    seconds = parse_duration(arg)
+    if seconds is None or seconds <= 0:
+        await message.reply(embed=ui.notice(f"“{' '.join(args)}” isn't a time. Try `30s`, `10m`, `2h`, `1d` or `1h30m`."))
+        return
+    until = now + seconds
+    store.set_lockout(target.id, until)
+    log.info("ADMIN %s locked out %s (%s) for %s", message.author, target, target.id, fmt_duration(seconds))
+    await message.reply(embed=ui.notice(
+        f"🚫 {target.mention} is locked out of pulling and claiming for **{fmt_duration(seconds)}**, "
+        f"until <t:{int(until)}:T> (<t:{int(until)}:R>).", 0xED4245))
+
+
+async def handle_givecarats(message: discord.Message, words: list[str]):
+    if not await require_admin(message):
+        return
+    target = first_mention(message)
+    nums = [w.replace(",", "") for w in words[1:] if not MENTION_RE.fullmatch(w)]
+    amount = next((int(n) for n in nums if re.fullmatch(r"[+-]?\d+", n)), None)
+    if target is None or not amount:
+        await message.reply(embed=ui.notice(
+            f"Usage: `{config.name(config.TRIGGER_GIVECARATS)} @user <amount>`, e.g. `500`, or `-200` to take some away."))
+        return
+    before = store.get_carats(target.id)
+    balance = store.add_carats(target.id, amount)
+    change = balance - before
+    log.info("ADMIN %s changed %s (%s) carats by %+d -> %d", message.author, target, target.id, change, balance)
+    verb = (f"Gave {target.mention} **{change:,}** Carats" if change >= 0
+            else f"Took **{-change:,}** Carats from {target.mention}")
+    await message.reply(embed=ui.notice(f"{config.CARAT_EMOJI} {verb}. They now have {ui.carats(balance)}.",
+                                        0x3BA55D if change >= 0 else 0xED4245))
+
+
 def rates_embed() -> discord.Embed:
     total = sum(r["weight"] for r in config.RARITIES)
     lines = [f"{r['emoji']} **{r['key']}** {r['stars']}: {r['weight'] / total:.2%}" for r in reversed(config.RARITIES)]
@@ -225,6 +329,12 @@ def rates_embed() -> discord.Embed:
         f"See `{config.name(config.TRIGGER_BANNER)}`."))
     embed.add_field(name="Finishes", inline=False, value=" · ".join(
         f"{m['emoji']} {m['label']} {m['chance']:g}%" for m in config.MODIFIERS) + " (per card, cosmetic)")
+    embed.add_field(name="Earning Carats", inline=False, value=(
+        "Claims: " + " · ".join(f"{r} {v}" for r, v in config.CLAIM_REWARDS.items())
+        + f" (snipes ×{config.SNIPE_REWARD_MULTIPLIER:g})\n"
+        f"Daily: {config.DAILY_BASE} +{config.DAILY_STREAK_BONUS}/streak day "
+        f"(max {config.DAILY_BASE + config.DAILY_STREAK_BONUS * (config.DAILY_STREAK_CAP - 1)})\n"
+        "Completing a rarity (one-time): " + " · ".join(f"{k} {v:,}" for k, v in config.COMPLETION_REWARDS.items())))
     embed.add_field(name="Claiming", inline=False, value=(
         f"Press **Claim** to keep your pull. After {config.CLAIM_EXCLUSIVE_SECONDS}s anyone can snipe it, "
         f"and after {config.CLAIM_EXPIRE_SECONDS // 60} min it's gone.\n"
@@ -233,9 +343,9 @@ def rates_embed() -> discord.Embed:
     return embed
 
 
-def help_embed() -> discord.Embed:
+def help_embed(admin: bool = False) -> discord.Embed:
     c = config
-    return discord.Embed(title="Tap Dance City Gacha", color=ui.NEUTRAL, description=(
+    embed = discord.Embed(title="Tap Dance City Gacha", color=ui.NEUTRAL, description=(
         f"`{c.name(c.TRIGGER_PULL)}`: pull a Tap Dance City (every {c.COOLDOWN_SECONDS // 60} min), then press Claim\n"
         f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_TENPULL))}: pull {c.TENPULL_SIZE} at once (every {c.TENPULL_COOLDOWN_SECONDS // 3600} h). "
         f"You pick first, then everyone can grab one each\n"
@@ -243,10 +353,19 @@ def help_embed() -> discord.Embed:
         f"`{c.name(c.TRIGGER_TRADE)} <card ID> @user`: give one of your cards away (they must accept)\n"
         f"`{c.name(c.TRIGGER_REMINDER)} on/off`: get pinged when your 10-pull is ready\n"
         f"`{c.name(c.TRIGGER_BANNER)} [name | cancel]`: see today's banners, join or leave one\n"
-        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_LEADERBOARD))} `[ssr | ur]`: server leaderboards\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_RECYCLE))} `<card ID>`: destroy a copy for {c.CARAT_EMOJI} Carats\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_SHOP))}: spend Carats (plus a daily shop)\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_DAILY))}: free daily Carats, more with a streak\n"
+        f"{' / '.join(f'`{a}`' for a in c.aliases(c.TRIGGER_LEADERBOARD))} `[ssr | ur | cards | carats]`: server leaderboards\n"
         f"`{c.name(c.TRIGGER_RATES)}`: rates, pity, and claim rules\n"
         f"`{c.name(c.TRIGGER_HELP)}`: this message"
     ))
+    if admin:  # only admins see these
+        embed.add_field(name="🔒 Admin", inline=False, value=(
+            f"`{c.name(c.TRIGGER_COOLRESET)} @user`: make their single pull and 10-pull ready now\n"
+            f"`{c.name(c.TRIGGER_LOCKOUT)} @user <30s | 10m | 2h | 1d | off>`: block pulling and claiming\n"
+            f"`{c.name(c.TRIGGER_GIVECARATS)} @user <amount>`: give Carats (negative takes them away)"))
+    return embed
 
 
 # --- Events / background --------------------------------------------------------------
@@ -298,10 +417,22 @@ async def on_message(message: discord.Message):
         await handle_banner(message, words)
     elif cmd in config.aliases(config.TRIGGER_LEADERBOARD):
         await handle_leaderboard(message, words)
+    elif cmd in config.aliases(config.TRIGGER_RECYCLE):
+        await handle_recycle(message, words)
+    elif cmd in config.aliases(config.TRIGGER_SHOP):
+        await handle_shop(message)
+    elif cmd in config.aliases(config.TRIGGER_DAILY):
+        await handle_daily(message)
+    elif cmd in config.aliases(config.TRIGGER_COOLRESET):
+        await handle_coolreset(message, words)
+    elif cmd in config.aliases(config.TRIGGER_LOCKOUT):
+        await handle_lockout(message, words)
+    elif cmd in config.aliases(config.TRIGGER_GIVECARATS):
+        await handle_givecarats(message, words)
     elif cmd in config.aliases(config.TRIGGER_RATES):
         await message.reply(embed=rates_embed())
     elif cmd in config.aliases(config.TRIGGER_HELP):
-        await message.reply(embed=help_embed())
+        await message.reply(embed=help_embed(admin=message.author.id in config.ADMIN_IDS))
 
 
 async def edit_message(channel_id, message_id, **kwargs):
@@ -344,7 +475,8 @@ async def sweep():
             await edit_message(batch["channel_id"], batch["message_id"], embed=embed, view=view)
         for trade in store.sweep_trades(now):
             await edit_message(trade["channel_id"], trade["message_id"], embed=ui.trade_embed(trade), view=None)
-        for row in store.due_reminders(now, config.TENPULL_COOLDOWN_SECONDS):
+        for row in store.due_reminders(now, lambda uid: effects.tenpull_cooldown(uid, None, now),
+                                       effects.min_tenpull_cooldown()):
             await send_reminder(row["user_id"], row["remind_channel_id"])
     except Exception:
         log.exception("sweep failed")  # keep the loop alive

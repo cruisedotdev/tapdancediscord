@@ -17,6 +17,13 @@ TRIGGER_TRADE = "taptrade"  # taptrade <card ID> @user
 TRIGGER_REMINDER = "tapreminder"  # tapreminder [on|off]
 TRIGGER_BANNER = "tapbanner"  # tapbanner [name | cancel]
 TRIGGER_LEADERBOARD = ("tapleaderboard", "tapleader", "taplb")  # [completion | ssr | ur]
+TRIGGER_RECYCLE = ("taprecycle", "taprec", "tapr")  # taprecycle <card ID>
+TRIGGER_SHOP = ("tapshop", "taps")
+TRIGGER_DAILY = ("tapdaily", "tapd")
+# Admin-only (user IDs in ADMIN_IDS):
+TRIGGER_COOLRESET = "tapcoolreset"  # tapcoolreset @user
+TRIGGER_LOCKOUT = "taplockout"  # taplockout @user 30s | 10m | 2h | 1d | off
+TRIGGER_GIVECARATS = "tapcarat"  # tapcarat @user 500   (negative takes away)
 TRIGGER_RATES = "taprates"
 TRIGGER_HELP = "taphelp"
 
@@ -46,6 +53,30 @@ COOLDOWN_MSG_DELETE_AFTER = None
 COOLDOWN_BYPASS_IDS = {
     int(x) for x in os.getenv("COOLDOWN_BYPASS_IDS", "").split(",") if x.strip()
 }
+# User IDs allowed to run admin commands, from the .env file (comma-separated).
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
+
+# --- Carats (currency) ----------------------------------------------------------------
+CARAT_EMOJI = "<:carat:1581511332040147087>"
+# Recycling a card gives its rarity's value × its finish's multiplier (rounded).
+RECYCLE_VALUES = {"R": 5, "SR": 20, "SSR": 100, "UR": 500}
+RECYCLE_FINISH_MULTIPLIER = {"copper": 1.5, "silver": 2, "gold": 3, "shiny": 5}
+RECYCLE_CONFIRM_SECONDS = 120  # the Confirm button stops working after this
+
+# Carats for claiming a card (snipes = claiming someone else's pull, ×SNIPE_REWARD_MULTIPLIER).
+CLAIM_REWARDS = {"R": 10, "SR": 30, "SSR": 100, "UR": 400}
+SNIPE_REWARD_MULTIPLIER = 1.5
+# tapdaily: DAILY_BASE + DAILY_STREAK_BONUS for each day in a row after the first, up to DAILY_STREAK_CAP days.
+DAILY_BASE = 250
+DAILY_STREAK_BONUS = 50
+DAILY_STREAK_CAP = 10          # day 10+ pays 250 + 9×50 = 700
+# One-time bonuses for owning every card of a rarity ("ALL" = the full set).
+COMPLETION_REWARDS = {"R": 1500, "SR": 2500, "SSR": 5000, "UR": 7500, "ALL": 15000}
+
+# --- Shop ---------------------------------------------------------------------------------
+# Item prices, durations and odds live in shop.py (ITEMS). Daily shop layout:
+DAILY_SHOP_SLOTS = 6
+DAILY_SHOP_DISCOUNT = (10, 20)  # percent off regular items, random per slot
 
 # --- Rarities, ordered lowest -> highest ----------------------------------------
 # weight: relative pull chance (they don't have to add to 100, but these do).

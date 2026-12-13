@@ -104,14 +104,18 @@ def active(user_id: int, now: float | None = None) -> tuple[str, gacha.Card, dic
     return slot, todays(now)[slot], SLOTS[slot]
 
 
-def roll_one(pity: dict[str, int], banner, rng=random):
-    """One full pull. banner is active(...) or None.
+def roll_one(pity: dict[str, int], banner, rng=random, boosts: dict | None = None):
+    """One full pull. banner is active(...) or None. boosts (from the shop) may contain:
+    sr_bonus (extra SR %), min_rarity, fate_lock (win the 50/50), finish_mult, finish_guaranteed.
     Returns ((card_id, forced_by, modifier, banner_result), new_pity)."""
+    b = boosts or {}
+    extra = {"SR": b["sr_bonus"]} if b.get("sr_bonus") else None
     if banner:
         _, featured, cfg = banner
-        weights = gacha.rarity_weights(cfg["rarity"], cfg["boost"])
+        weights = gacha.rarity_weights(cfg["rarity"], cfg["boost"], extra)
     else:
-        featured, weights = None, None
-    rarity, forced_by, pity = gacha.roll_rarity(pity, rng, weights)
-    card, result = gacha.pick_with_banner(CARDS, rarity, featured, rng)
-    return (card.id, forced_by, gacha.roll_modifier(rng), result), pity
+        featured, weights = None, gacha.rarity_weights(extra=extra)
+    rarity, forced_by, pity = gacha.roll_rarity(pity, rng, weights, b.get("min_rarity"))
+    card, result = gacha.pick_with_banner(CARDS, rarity, featured, rng, force_win=b.get("fate_lock", False))
+    modifier = gacha.roll_modifier(rng, b.get("finish_mult", 1.0), b.get("finish_guaranteed", False))
+    return (card.id, forced_by, modifier, result), pity
