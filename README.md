@@ -120,34 +120,34 @@ Choosing an item opens a **private** panel. You pick a target there if the item 
 
 | Item | Carats | Where | Effect |
 |---|---|---|---|
-| ☕ Coffee Break | 40 | shop | Your single-pull cooldown is ready right now. |
-| 🥤 Energy Drink | 300 | shop | Your 10-pull cooldown is ready right now. |
-| ⏱️ Fast Pass | 250 | shop | Single-pull cooldown halved for 1 hour. |
-| 🚄 Express Pass | 900 | shop | 10-pull cooldown is 30 min for 24 hours. |
-| 🎫 Pull Ticket | 60 | shop | An extra pull right now. Doesn't touch your cooldown. |
-| 🎟️ Ten Ticket | 550 | shop | An extra 10-pull right now. Doesn't touch your cooldown. |
-| 🍀 Four-Leaf Clover | 120 | shop | Your next 5 pulls get +3% SR. |
-| 🟡 SR Pity Voucher | 150 | shop | Your next pull is SR or better. |
-| 🟣 SSR Pity Voucher | 300 | shop | +15 to your SSR pity counter. |
-| 💜 SSR Ticket | 1,500 | shop | Your next pull is a guaranteed SSR. |
-| 🎌 Fate Lock | 400 | shop | Your next pull of your banner's rarity wins the 50/50. |
-| 🔍 Special Tapifying Glass | 100 | shop | Your next pull is guaranteed a finish (Copper or better). |
-| 🧴 Tap Polish | 350 | shop | Finish chances doubled for 1 hour. |
-| ⬆️ Tap Upgrade Kit | 150 / 300 / 600 | shop | Raises one copy's finish a tier: none→Copper 150 · →Silver 300 · →Gold 600. |
-| 🧬 Fusion Voucher | 100 | shop | Fuse 5 copies of one card into a random card one rarity higher. |
-| 🏷️ Nickname Tag | 50 | shop | Give one copy a custom nickname. |
-| 👜 Mystery Bag | 100 | shop | Carats, a card, a cooldown reset... or Tap Dance City steals it. |
-| 📣 Spotlight | 25 | shop | The bot shows off your best card to the channel. |
-| 🎉 Happy Hour | 2,500 | shop | EVERYONE in this server gets halved cooldowns for 15 minutes. |
-| 🦠 Air Shakur's Ransomware | 600 | shop | For 1 hour, they pay you 25 Carats every pull (×10 for a 10-pull). Broke = can't pull. |
-| 🏰 Tap Dance City's Castle | 50,000 | shop | A 🏰 next to your name on leaderboards and tapcol. Forever. |
-| 👑 UR Ticket | 7,500 | daily only | Your next pull is a guaranteed UR. |
-| 🎰 SSR Choice Voucher | 3,000 | daily only | Pick ANY SSR you want. |
-| 📦 Banner Voucher | 2,000 | daily only | Get one of today's SSR banner cards outright. |
-| 🎓 Tap's College Funding | 400 | daily only | Recycle payouts ×2 for 1 hour. |
-| 🌈 Luck Voucher | 800 | daily only | Finish chances doubled until midnight (Pacific). |
-| 📡 Air Shakur's DDoS | 500 | daily only | +2 min on all their cooldowns for 1 hour. |
-| 🐴 Air Shakur's Trojan | 10,000 | daily only | Secretly steals the next SSR or UR they claim within 4h. They are NOT told. |
+| ☕ Coffee Break | 75 | shop | Your single-pull cooldown is ready right now. |
+| 🥤 Energy Drink | 500 | shop | Your 10-pull cooldown is ready right now. |
+| ⏱️ Fast Pass | 450 | shop | Single-pull cooldown halved for 1 hour. |
+| 🚄 Express Pass | 1,600 | shop | 10-pull cooldown is 30 min for 24 hours. |
+| 🎫 Pull Ticket | 110 | shop | An extra pull right now. Doesn't touch your cooldown. |
+| 🎟️ Ten Ticket | 1,000 | shop | An extra 10-pull right now. Doesn't touch your cooldown. |
+| 🍀 Four-Leaf Clover | 200 | shop | Your next 5 pulls get +3% SR. |
+| 🟡 SR Pity Voucher | 275 | shop | Your next pull is SR or better. |
+| 🟣 SSR Pity Voucher | 500 | shop | +15 to your SSR pity counter. |
+| 💜 SSR Ticket | 2,750 | shop | Your next pull is a guaranteed SSR. |
+| 🎌 Fate Lock | 700 | shop | Your next pull of your banner's rarity wins the 50/50. |
+| 🔍 Special Tapifying Glass | 175 | shop | Your next pull is guaranteed a finish (Copper or better). |
+| 🧴 Tap Polish | 600 | shop | Finish chances doubled for 1 hour. |
+| ⬆️ Tap Upgrade Kit | 250 / 500 / 1,000 | shop | Raises one copy's finish a tier: none→Copper 250 · →Silver 500 · →Gold 1,000. |
+| 🧬 Fusion Voucher | 175 | shop | Fuse 5 copies of one card into a random card one rarity higher. |
+| 🏷️ Nickname Tag | 75 | shop | Give one copy a custom nickname. |
+| 👜 Mystery Bag | 175 | shop | Carats, a card, a cooldown reset... or Tap Dance City steals it. |
+| 📣 Spotlight | 50 | shop | The bot shows off your best card to the channel. |
+| 🎉 Happy Hour | 4,000 | shop | EVERYONE in this server gets halved cooldowns for 15 minutes. |
+| 🦠 Air Shakur's Ransomware | 1,100 | shop | For 1 hour, they pay you 50 Carats every pull (×10 for a 10-pull). Broke = can't pull. |
+| 🏰 Tap Dance City's Castle | 75,000 | shop | A 🏰 next to your name on leaderboards and tapcol. Forever. |
+| 👑 UR Ticket | 12,500 | daily only | Your next pull is a guaranteed UR. |
+| 🎰 SSR Choice Voucher | 5,500 | daily only | Pick ANY SSR you want. |
+| 📦 Banner Voucher | 3,500 | daily only | Get one of today's SSR banner cards outright. |
+| 🎓 Tap's College Funding | 700 | daily only | Recycle payouts ×2 for 1 hour. |
+| 🌈 Luck Voucher | 1,400 | daily only | Finish chances doubled until midnight (Pacific). |
+| 📡 Air Shakur's DDoS | 900 | daily only | +2 min on all their cooldowns for 1 hour. |
+| 🐴 Air Shakur's Trojan | 17,500 | daily only | Secretly steals the next SSR or UR they claim within 4h. They are NOT told. |
 
 Prices, durations and daily-shop odds (`daily_weight`) are in `shop.py`. Tuning for the timed effects (DDoS minutes, Ransomware toll, Clover bonus) is at the bottom of `effects.py`. Active boosts show in `tapcol`, but never the Trojan.
 
@@ -167,4 +167,4 @@ Only user IDs listed in `ADMIN_IDS` in `.env` (comma-separated) can use these. O
 ## Pity
 Each pity tier counts the pulls since you last got that rarity **or higher**. When the count reaches the threshold (SR 10, SSR 100, UR 500), that pull is guaranteed to be at least that rarity. If more than one tier is due at once, the highest one applies.
 
-There are 54 cards: 30 R, 12 SR, 8 SSR and 4 UR. Images come from the [Umamusume Wiki](https://umamusu.wiki/Tap_Dance_City/Gallery) and [GameTora](https://gametora.com/umamusume/characters/tap-dance-city). © Cygames.
+There are 107 cards: 55 R, 29 SR, 16 SSR and 7 UR. Official images come from the [Umamusume Wiki](https://umamusu.wiki/Tap_Dance_City/Gallery) and [GameTora](https://gametora.com/umamusume/characters/tap-dance-city) (© Cygames). The `fan_*` cards are fan art; artists and sources are listed in `assets/CREDITS.md`.

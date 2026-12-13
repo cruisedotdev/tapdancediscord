@@ -64,7 +64,7 @@ def recycle_multiplier(user_id: int, now: float | None = None) -> float:
 DDOS_EXTRA = 120          # Air Shakur's DDoS: +2 min on every cooldown
 EXPRESS_COOLDOWN = 1800   # Express Pass: 10-pull every 30 min
 CLOVER_SR_BONUS = 3.0     # Four-Leaf Clover: +3% SR (from R)
-RANSOM_TOLL = 25          # Air Shakur's Ransomware: per single pull (×10 for a 10-pull)
+RANSOM_TOLL = 50          # Air Shakur's Ransomware: per single pull (×10 for a 10-pull)
 
 
 # How each effect is named when it shows up on a pull or in tapcol.

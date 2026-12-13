@@ -6,6 +6,7 @@ import discord
 
 import banners
 import config
+import effects
 import gacha
 import pulls
 import shop
@@ -160,7 +161,7 @@ async def run_action(interaction: discord.Interaction, result: shop.Result):
         tid = result.action[1]
         if kind == "ransomware":
             text = (f"🦠 <@{tid}>, you've been hit by **Air Shakur's Ransomware** from {user.mention}! "
-                    f"For the next hour every pull costs you {config.CARAT_EMOJI} 25 (×10 for a 10-pull).")
+                    f"For the next hour every pull costs you {config.CARAT_EMOJI} {effects.RANSOM_TOLL} (×10 for a 10-pull).")
         else:
             text = (f"📡 <@{tid}>, **Air Shakur's DDoS** from {user.mention} is lagging you out! "
                     f"+2 min on all your cooldowns for the next hour.")

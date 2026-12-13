@@ -447,13 +447,19 @@ class Store:
 
     # --- owned cards -------------------------------------------------------------------
 
+    def _known(self, card_id: str) -> bool:
+        """False for cards that were removed from cards.json (their copies are hidden, not deleted)."""
+        return self.rarity_of is None or self.rarity_of(card_id) is not None
+
     def owned_by(self, user_id: int) -> list[sqlite3.Row]:
-        return self.conn.execute(
+        rows = self.conn.execute(
             "SELECT * FROM owned WHERE owner_id = ? ORDER BY obtained_at DESC", (user_id,)
         ).fetchall()
+        return [r for r in rows if self._known(r["card_id"])]
 
     def get_owned(self, uid: str) -> sqlite3.Row | None:
-        return self._one("SELECT * FROM owned WHERE uid = ?", uid)
+        row = self._one("SELECT * FROM owned WHERE uid = ?", uid)
+        return row if row is None or self._known(row["card_id"]) else None
 
     def count_copies(self, user_id: int, card_id: str) -> int:
         return self._one("SELECT COUNT(*) AS n FROM owned WHERE owner_id = ? AND card_id = ?",

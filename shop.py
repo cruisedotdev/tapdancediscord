@@ -17,7 +17,7 @@ import pulls
 from core import CARDS, CARDS_BY_ID, store
 
 HOUR = 3600
-UPGRADE_PRICES = {None: 150, "copper": 300, "silver": 600}  # Tap Upgrade Kit: current finish -> price
+UPGRADE_PRICES = {None: 250, "copper": 500, "silver": 1000}  # Tap Upgrade Kit: current finish -> price
 UPGRADE_NEXT = {None: "copper", "copper": "silver", "silver": "gold"}
 FUSION_COST = 5         # copies of the same card
 SSR_PITY_VOUCHER = 15   # SSR pity counter +15
@@ -27,66 +27,66 @@ TROJAN_HOURS = 4
 #         | "ssr" (pick any SSR) | "banner" (pick one of today's SSR banners)
 ITEMS = {
     # --- Cooldowns
-    "coffee":     dict(name="Coffee Break", emoji="☕", price=40, cat="Cooldowns",
+    "coffee":     dict(name="Coffee Break", emoji="☕", price=75, cat="Cooldowns",
                        desc="Your single-pull cooldown is ready right now."),
-    "energy":     dict(name="Energy Drink", emoji="🥤", price=300, cat="Cooldowns",
+    "energy":     dict(name="Energy Drink", emoji="🥤", price=500, cat="Cooldowns",
                        desc="Your 10-pull cooldown is ready right now."),
-    "fastpass":   dict(name="Fast Pass", emoji="⏱️", price=250, cat="Cooldowns",
+    "fastpass":   dict(name="Fast Pass", emoji="⏱️", price=450, cat="Cooldowns",
                        desc="Single-pull cooldown halved for 1 hour."),
-    "express":    dict(name="Express Pass", emoji="🚄", price=900, cat="Cooldowns",
+    "express":    dict(name="Express Pass", emoji="🚄", price=1600, cat="Cooldowns",
                        desc="10-pull cooldown is 30 min for 24 hours."),
     # --- Pulls & luck
-    "pullticket": dict(name="Pull Ticket", emoji="🎫", price=60, cat="Pulls & luck",
+    "pullticket": dict(name="Pull Ticket", emoji="🎫", price=110, cat="Pulls & luck",
                        desc="An extra pull right now. Doesn't touch your cooldown."),
-    "tenticket":  dict(name="Ten Ticket", emoji="🎟️", price=550, cat="Pulls & luck",
+    "tenticket":  dict(name="Ten Ticket", emoji="🎟️", price=1000, cat="Pulls & luck",
                        desc="An extra 10-pull right now. Doesn't touch your cooldown."),
-    "clover":     dict(name="Four-Leaf Clover", emoji="🍀", price=120, cat="Pulls & luck",
+    "clover":     dict(name="Four-Leaf Clover", emoji="🍀", price=200, cat="Pulls & luck",
                        desc="Your next 5 pulls get +3% SR."),
-    "sr_voucher": dict(name="SR Pity Voucher", emoji="🟡", price=150, cat="Pulls & luck",
+    "sr_voucher": dict(name="SR Pity Voucher", emoji="🟡", price=275, cat="Pulls & luck",
                        desc="Your next pull is SR or better."),
-    "ssr_voucher": dict(name="SSR Pity Voucher", emoji="🟣", price=300, cat="Pulls & luck",
+    "ssr_voucher": dict(name="SSR Pity Voucher", emoji="🟣", price=500, cat="Pulls & luck",
                         desc=f"+{SSR_PITY_VOUCHER} to your SSR pity counter."),
-    "ssr_ticket": dict(name="SSR Ticket", emoji="💜", price=1500, cat="Pulls & luck",
+    "ssr_ticket": dict(name="SSR Ticket", emoji="💜", price=2750, cat="Pulls & luck",
                        desc="Your next pull is a guaranteed SSR."),
-    "fatelock":   dict(name="Fate Lock", emoji="🎌", price=400, cat="Pulls & luck",
+    "fatelock":   dict(name="Fate Lock", emoji="🎌", price=700, cat="Pulls & luck",
                        desc="Your next pull of your banner's rarity wins the 50/50."),
     # --- Finishes & cards
-    "glass":      dict(name="Special Tapifying Glass", emoji="🔍", price=100, cat="Finishes & cards",
+    "glass":      dict(name="Special Tapifying Glass", emoji="🔍", price=175, cat="Finishes & cards",
                        desc="Your next pull is guaranteed a finish (Copper or better)."),
-    "polish":     dict(name="Tap Polish", emoji="🧴", price=350, cat="Finishes & cards",
+    "polish":     dict(name="Tap Polish", emoji="🧴", price=600, cat="Finishes & cards",
                        desc="Finish chances doubled for 1 hour."),
-    "upgrade":    dict(name="Tap Upgrade Kit", emoji="⬆️", price=150, cat="Finishes & cards", target="card",
-                       desc="Raises one copy's finish a tier: none→Copper 150 · →Silver 300 · →Gold 600."),
-    "fusion":     dict(name="Fusion Voucher", emoji="🧬", price=100, cat="Finishes & cards", target="card",
+    "upgrade":    dict(name="Tap Upgrade Kit", emoji="⬆️", price=250, cat="Finishes & cards", target="card",
+                       desc="Raises one copy's finish a tier: none→Copper 250 · →Silver 500 · →Gold 1,000."),
+    "fusion":     dict(name="Fusion Voucher", emoji="🧬", price=175, cat="Finishes & cards", target="card",
                        desc=f"Fuse {FUSION_COST} copies of one card into a random card one rarity higher."),
-    "nickname":   dict(name="Nickname Tag", emoji="🏷️", price=50, cat="Finishes & cards", target="nickname",
+    "nickname":   dict(name="Nickname Tag", emoji="🏷️", price=75, cat="Finishes & cards", target="nickname",
                        desc="Give one copy a custom nickname.", daily_weight=0.5),
     # --- Fun
-    "mystery":    dict(name="Mystery Bag", emoji="👜", price=100, cat="Fun",
+    "mystery":    dict(name="Mystery Bag", emoji="👜", price=175, cat="Fun",
                        desc="Carats, a card, a cooldown reset... or Tap Dance City steals it."),
-    "spotlight":  dict(name="Spotlight", emoji="📣", price=25, cat="Fun",
+    "spotlight":  dict(name="Spotlight", emoji="📣", price=50, cat="Fun",
                        desc="The bot shows off your best card to the channel.", daily_weight=0.5),
-    "happyhour":  dict(name="Happy Hour", emoji="🎉", price=2500, cat="Fun",
+    "happyhour":  dict(name="Happy Hour", emoji="🎉", price=4000, cat="Fun",
                        desc="EVERYONE in this server gets halved cooldowns for 15 minutes."),
-    "ransomware": dict(name="Air Shakur's Ransomware", emoji="🦠", price=600, cat="Fun", target="user",
+    "ransomware": dict(name="Air Shakur's Ransomware", emoji="🦠", price=1100, cat="Fun", target="user",
                        desc=f"For 1 hour, they pay you {effects.RANSOM_TOLL} Carats every pull (×10 for a "
                             f"10-pull). Broke = can't pull."),
-    "castle":     dict(name="Tap Dance City's Castle", emoji="🏰", price=50000, cat="Prestige",
+    "castle":     dict(name="Tap Dance City's Castle", emoji="🏰", price=75000, cat="Prestige",
                        desc="A 🏰 next to your name on leaderboards and tapcol. Forever.", daily_weight=0),
     # --- Daily shop only
-    "ur_ticket":  dict(name="UR Ticket", emoji="👑", price=7500, daily_only=True, daily_weight=0.25,
+    "ur_ticket":  dict(name="UR Ticket", emoji="👑", price=12500, daily_only=True, daily_weight=0.25,
                        desc="Your next pull is a guaranteed UR."),
-    "ssr_choice": dict(name="SSR Choice Voucher", emoji="🎰", price=3000, daily_only=True, daily_weight=0.5,
+    "ssr_choice": dict(name="SSR Choice Voucher", emoji="🎰", price=5500, daily_only=True, daily_weight=0.5,
                        target="ssr", desc="Pick ANY SSR you want."),
-    "banner_voucher": dict(name="Banner Voucher", emoji="📦", price=2000, daily_only=True, daily_weight=1,
+    "banner_voucher": dict(name="Banner Voucher", emoji="📦", price=3500, daily_only=True, daily_weight=1,
                            target="banner", desc="Get one of today's SSR banner cards outright."),
-    "college":    dict(name="Tap's College Funding", emoji="🎓", price=400, daily_only=True, daily_weight=1.5,
+    "college":    dict(name="Tap's College Funding", emoji="🎓", price=700, daily_only=True, daily_weight=1.5,
                        desc="Recycle payouts ×2 for 1 hour."),
-    "luck":       dict(name="Luck Voucher", emoji="🌈", price=800, daily_only=True, daily_weight=1.5,
+    "luck":       dict(name="Luck Voucher", emoji="🌈", price=1400, daily_only=True, daily_weight=1.5,
                        desc="Finish chances doubled until midnight (Pacific)."),
-    "ddos":       dict(name="Air Shakur's DDoS", emoji="📡", price=500, daily_only=True, daily_weight=1,
+    "ddos":       dict(name="Air Shakur's DDoS", emoji="📡", price=900, daily_only=True, daily_weight=1,
                        target="user", desc=f"+{effects.DDOS_EXTRA // 60} min on all their cooldowns for 1 hour."),
-    "trojan":     dict(name="Air Shakur's Trojan", emoji="🐴", price=10000, daily_only=True, daily_weight=0.35,
+    "trojan":     dict(name="Air Shakur's Trojan", emoji="🐴", price=17500, daily_only=True, daily_weight=0.35,
                        target="user", desc=f"Secretly steals the next SSR or UR they claim within "
                                            f"{TROJAN_HOURS}h. They are NOT told."),
 }
@@ -388,7 +388,7 @@ def _mystery(user_id: int, guild_id: int | None, now: float) -> Result:
     outcome = random.choices([o for _, o in MYSTERY], weights=[w for w, _ in MYSTERY])[0]
     name = label("mystery")
     if outcome in ("carats", "jackpot"):
-        amount = 500 if outcome == "jackpot" else random.choice([0, 50, 100, 150, 200, 300])
+        amount = 750 if outcome == "jackpot" else random.choice([0, 75, 150, 225, 300, 450])
         store.add_carats(user_id, amount)
         if amount == 0:
             return Result(True, f"{name}: ...it's full of packing peanuts. 0 Carats.")
